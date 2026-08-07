@@ -58,11 +58,14 @@ export function answerState(result: AnswerResult): AnswerState {
         failed(composerMessages.failed),
       )
       .onDefect(() => failed(composerMessages.failed))
+      // `pages` only lands with the last event of the stream, so a waiting
+      // answer has nothing to show yet and the footer appears when the answer
+      // finishes rather than jumping in ahead of it.
       .onSuccess(
         (answer, success): AnswerState =>
           success.waiting
             ? { kind: "streaming", text: answer.text }
-            : { kind: "complete", text: answer.text },
+            : { kind: "complete", text: answer.text, pages: answer.pages },
       )
       .exhaustive()
   );
