@@ -3,11 +3,11 @@ import * as Cloudflare from "alchemy/Cloudflare";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 
-import { EMBEDDING_DIMENSIONS } from "./src/server/embedding-config";
+import { EMBEDDING_DIMENSIONS } from "./src/server/embedding-config.ts";
 import {
   INGEST_QUEUE_MAX_CONCURRENCY,
   INGEST_QUEUE_MAX_RETRIES,
-} from "./src/server/ingestion/config";
+} from "./src/server/ingestion/config.ts";
 
 /* ============================================================
  * Resources
@@ -63,7 +63,10 @@ export default Alchemy.Stack(
   "Rag",
   {
     providers: Cloudflare.providers(),
-    state: Cloudflare.state(),
+    // State lives in .alchemy/state, which is gitignored. Deleting that folder
+    // orphans the Cloudflare resources it tracks, so tear down with
+    // `pnpm run destroy` before removing it.
+    state: Alchemy.localState(),
   },
   Effect.gen(function* () {
     yield* Database;
