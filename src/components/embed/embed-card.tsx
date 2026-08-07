@@ -112,10 +112,17 @@ export function EmbedCard({
   state: EmbedCardState;
   handlers?: EmbedCardHandlers;
 }) {
+  // Locked while work is running, live again once it is over. A finished job
+  // is still a job, so leaving it in here left the zone greyed out after a
+  // document was ready and made a second one need a page reload.
+  //
+  // Nothing else is needed to support that: picking a file resets the card
+  // first, which clears the docId and hands the finished document down to the
+  // list below.
   const isBusy =
     state.kind === "parsing" ||
     state.kind === "uploading" ||
-    state.kind === "job";
+    (state.kind === "job" && state.status !== "ready");
 
   return (
     <form
