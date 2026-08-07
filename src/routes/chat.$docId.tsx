@@ -192,11 +192,18 @@ function ChatPage() {
         </Link>
       </header>
 
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col overflow-hidden px-6">
+      {/*
+        No horizontal padding here. The scroller inside is the element that
+        scrolls, so the scrollbar is drawn at its right edge: pad this and the
+        bar lands flush against the right-aligned question bubbles. The padding
+        goes on the scroller's content and on the composer instead, which puts
+        that gap between the bubbles and the bar.
+      */}
+      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col overflow-hidden">
         <MessageScrollerProvider autoScroll scrollPreviousItemPeek={64}>
           <MessageScroller className="flex-1">
             <MessageScrollerViewport>
-              <MessageScrollerContent aria-busy={inFlight} className="py-6">
+              <MessageScrollerContent aria-busy={inFlight} className="px-6 py-6">
                 {visibleTurns.map((turn) => (
                   <MessageScrollerItem
                     key={turn.id}
@@ -212,7 +219,7 @@ function ChatPage() {
           </MessageScroller>
         </MessageScrollerProvider>
 
-        <div className="shrink-0 pb-6">
+        <div className="shrink-0 px-6 pb-6">
           <ChatComposer
             placeholder={
               fileName === undefined ? undefined : `Ask about ${fileName}`

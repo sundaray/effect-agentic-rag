@@ -1,4 +1,5 @@
 import * as React from "react"
+import { ScrollArea as ScrollAreaPrimitive } from "@base-ui/react/scroll-area"
 import {
   MessageScroller as MessageScrollerPrimitive,
   useMessageScroller,
@@ -8,6 +9,7 @@ import {
 
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
+import { ScrollBar } from "@/components/ui/scroll-area"
 import { ArrowDownIcon } from "lucide-react"
 
 function MessageScrollerProvider(
@@ -32,19 +34,59 @@ function MessageScroller({
   )
 }
 
+/**
+ * The scrolling element, shared by two components that each want to own it.
+ *
+ * Base UI's scroll area needs to be the thing that scrolls so it can measure
+ * it and drive its own thumb. The message scroller needs to be the thing that
+ * scrolls so it can pin to the bottom while an answer streams. Only one of
+ * them renders through the other: the message scroller's viewport is a plain
+ * div with no `render` prop, while Base UI's takes one, so Base UI goes on the
+ * outside and hands its props down.
+ *
+ * That works because the message scroller's viewport merges what it is given
+ * rather than replacing it. It composes an incoming ref with its own, and it
+ * calls its own scroll, wheel, touch and key handlers before the ones passed
+ * in, so both libraries see every event on the one element.
+ *
+ * `role` is passed because Base UI marks its viewport `presentation`, which
+ * would drop the labelled region around the message log.
+ *
+ * Gone from the class list: the native scrollbar utilities. Base UI hides the
+ * native bar and sets `overflow: scroll` inline, so styling it is pointless
+ * now. `scroll-fade-b` stays, and is better off than it was: the thumb is a
+ * sibling of the viewport rather than inside it, so the mask no longer fades
+ * the scrollbar along with the text.
+ */
 function MessageScrollerViewport({
+  children,
   className,
   ...props
 }: React.ComponentProps<typeof MessageScrollerPrimitive.Viewport>) {
   return (
-    <MessageScrollerPrimitive.Viewport
-      data-slot="message-scroller-viewport"
-      className={cn(
-        "size-full min-h-0 min-w-0 scroll-fade-b scrollbar-thin scrollbar-gutter-stable overflow-y-auto overscroll-contain contain-content data-autoscrolling:scrollbar-thumb-transparent data-autoscrolling:scrollbar-track-transparent",
-        className
-      )}
-      {...props}
-    />
+    <ScrollAreaPrimitive.Root className="relative flex min-h-0 flex-1 flex-col">
+      <ScrollAreaPrimitive.Viewport
+        data-slot="message-scroller-viewport"
+        role="region"
+        className={cn(
+          "size-full min-h-0 min-w-0 scroll-fade-b overscroll-contain contain-content",
+          className
+        )}
+        render={<MessageScrollerPrimitive.Viewport {...props} />}
+      >
+        {children}
+      </ScrollAreaPrimitive.Viewport>
+
+      {/*
+        Hidden until the reader scrolls or hovers, which is what stops the bar
+        flashing when a question is sent. Sending one grows the scroller's
+        spacer so the new question can reach the top, then autoscroll collapses
+        it again, and for those frames the content is taller than the viewport.
+        Base UI only reports `scrolling` for scrolls it did not perform itself,
+        so that programmatic pair leaves the thumb alone.
+      */}
+      <ScrollBar className="opacity-0 transition-opacity duration-200 data-hovering:opacity-100 data-scrolling:opacity-100" />
+    </ScrollAreaPrimitive.Root>
   )
 }
 
