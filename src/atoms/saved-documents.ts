@@ -78,38 +78,51 @@ export function withoutSavedDocument(
 }
 
 /**
- * The saved documents split into the ones that can answer a question and the
- * ones that no longer exist to be asked.
+ * One row per saved document, in the order they are saved, each either a
+ * document that can answer a question or a placeholder for an answer that has
+ * not come back yet. Plus the ids that no longer exist to be asked.
+ *
+ * One ordered list rather than two, because a placeholder has to fill in where
+ * it already sits. Two lists would put every placeholder below every row, and
+ * a row would jump the moment its status landed.
  *
  * A derived atom rather than a hook per row, because the number of rows changes
  * and hooks cannot. Reading `documentStatusAtom` here also keeps the polling in
  * one place: each id is watched once, however many components read this.
  */
-export const readyDocumentsAtom = Atom.make((get) => {
+export type DocumentRow =
+  | { readonly kind: "ready"; readonly document: SavedDocument }
+  | { readonly kind: "waiting"; readonly document: SavedDocument };
+
+export const documentRowsAtom = Atom.make((get) => {
   const saved = get(savedDocumentsAtom);
 
-  const ready: Array<SavedDocument> = [];
+  const rows: Array<DocumentRow> = [];
   const gone: Array<string> = [];
 
   for (const document of saved) {
     const status = get(documentStatusAtom(document.docId));
 
     AsyncResult.builder(status)
-      // Still asking, or the answer never arrived. Neither says the document
-      // is missing, so it stays saved and simply does not show up yet.
-      .onInitial(() => {})
+      // Still asking. localStorage already knows this document exists, so the
+      // list holds its place rather than leaving a gap that fills in later.
+      .onInitial(() => {
+        rows.push({ kind: "waiting", document });
+      })
       // The server is reachable and does not have it. Someone else's link, or
       // a database that was reset under a dev build.
       .onErrorTag("DocumentNotFoundError", () => {
         gone.push(document.docId);
       })
-      // The database could not answer. That is the server's problem, not a
-      // statement about this document, so nothing is dropped over it.
+      // The database could not answer, and the status stream does not ask
+      // again, so a placeholder here would pulse forever. That is the server's
+      // problem rather than a statement about this document, so nothing is
+      // dropped over it either.
       .onErrorTag("DocumentDbError", () => {})
       .onFailure(() => {})
       .onSuccess((value) => {
         if (value.status === "ready") {
-          ready.push(document);
+          rows.push({ kind: "ready", document });
           return;
         }
         // Indexing is over and it cannot answer. Keeping it would mean a row
@@ -122,5 +135,5 @@ export const readyDocumentsAtom = Atom.make((get) => {
       .exhaustive();
   }
 
-  return { ready, gone } as const;
+  return { rows, gone } as const;
 });
