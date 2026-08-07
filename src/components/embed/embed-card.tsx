@@ -1,3 +1,4 @@
+import type { FormEventHandler } from "react";
 import {
   Button as AriaButton,
   DropZone as AriaDropZone,
@@ -8,11 +9,7 @@ import {
   CircleAlert,
   CircleCheck,
   FileText,
-  FileX,
   LoaderCircle,
-  Lock,
-  RotateCcw,
-  ScanText,
   X,
 } from "lucide-react";
 
@@ -29,9 +26,13 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 /**
- * Presentational only. This component takes the state as a prop and renders it.
- * It exists so every state of the homepage can be reviewed side by side before
- * any of the real logic (React Hook Form, pdf.js, Effect Atom) is wired up.
+ * Presentational only. Every state of the home page is a value of
+ * `EmbedCardState`, so each one can be rendered and reviewed on its own.
+ *
+ * The root element is the `<form>` itself rather than a div inside one. The
+ * Embed button is a submit button, and a submit button with no form above it
+ * does nothing at all, silently. Making the card the form is what stops any
+ * caller from rendering the button outside one.
  */
 
 export type FileSummary = {
@@ -39,15 +40,17 @@ export type FileSummary = {
   readonly sizeLabel: string;
 };
 
-export type UploadPanelState =
+export type EmbedCardState =
   /** First load. Nothing selected. */
   | { readonly kind: "idle" }
   /** A PDF is being dragged over the zone. */
   | { readonly kind: "dragOver" }
-  /** Something that is not a PDF is being dragged over the zone. */
-  | { readonly kind: "dragRejected" }
-  /** The file was rejected before it was ever opened, so there is no file card. */
-  | { readonly kind: "fieldError"; readonly message: string }
+  /**
+   * Something went wrong and the file it went wrong with is gone: rejected
+   * before it was opened, unreadable, or a job that failed. There is no card
+   * for it, because none of those leave a file worth keeping on screen.
+   */
+  | { readonly kind: "error"; readonly message: string }
   /** pdf.js is walking the pages in the browser. */
   | {
       readonly kind: "parsing";
@@ -55,72 +58,78 @@ export type UploadPanelState =
       readonly pagesDone: number;
       readonly pagesTotal: number;
     }
-  /** Text extracted. Embed is now enabled. */
+  /** Text extracted. Embed is now live. */
   | {
       readonly kind: "parsed";
       readonly file: FileSummary;
       readonly pageCount: number;
     }
-  /** pdf.js opened the file and then failed. */
-  | {
-      readonly kind: "parseError";
-      readonly file: FileSummary;
-      readonly message: string;
-      readonly icon: "lock" | "corrupt" | "scan" | "alert";
-    }
-  /** POST /api/documents is in flight. */
-  | {
-      readonly kind: "uploading";
-      readonly file: FileSummary;
-      readonly pageCount: number;
-    }
-  /** The request failed. The file is still selected so Embed can be retried. */
+  /**
+   * POST /api/documents is in flight. Text, not the file: pdf.js runs in the
+   * browser and the PDF itself never leaves it.
+   */
+  | { readonly kind: "uploading"; readonly file: FileSummary }
+  /**
+   * The request failed. The file is untouched by that, and the pages are still
+   * in memory, so this one keeps its card and Embed sends the same body again.
+   */
   | {
       readonly kind: "serverError";
       readonly file: FileSummary;
       readonly pageCount: number;
       readonly message: string;
     }
-  /** A docId exists and GET /api/documents/:docId is being polled. */
+  /**
+   * A docId exists and the status is being polled. `failed` is not a status
+   * here: a run that fails clears itself back to `error`, so this card only
+   * ever describes a job that is still going or one that worked.
+   */
   | {
       readonly kind: "job";
       readonly file: FileSummary;
-      readonly status: "pending" | "processing" | "ready" | "failed";
+      readonly status: "pending" | "processing" | "ready";
       readonly detail: string;
+      /** A poll that could not be answered. The job itself may still be fine. */
       readonly alert?: string;
     };
 
 /**
- * Every handler is optional so the states gallery can render the panel with no
+ * Every handler is optional so the states gallery can render the card with no
  * behaviour attached.
  */
-export type UploadPanelHandlers = {
+export type EmbedCardHandlers = {
+  readonly onSubmit?: FormEventHandler<HTMLFormElement>;
   readonly onSelectFiles?: (files: ReadonlyArray<File>) => void;
   readonly onCancel?: () => void;
   readonly onRemove?: () => void;
   readonly onOpenChat?: () => void;
 };
 
-export function UploadPanel({
+export function EmbedCard({
   state,
   handlers = {},
 }: {
-  state: UploadPanelState;
-  handlers?: UploadPanelHandlers;
+  state: EmbedCardState;
+  handlers?: EmbedCardHandlers;
 }) {
-  const isDisabled =
+  const isBusy =
     state.kind === "parsing" ||
     state.kind === "uploading" ||
     state.kind === "job";
 
   return (
-    <div className="flex w-full max-w-md flex-col gap-3 rounded-xl border border-border bg-card p-4">
-      <DropArea state={state} isDisabled={isDisabled} handlers={handlers} />
-      <FieldError state={state} />
+    <form
+      noValidate
+      // Without a handler this still has to swallow the submit, or the gallery
+      // navigates away the first time someone presses Embed.
+      onSubmit={handlers.onSubmit ?? ((event) => event.preventDefault())}
+      className="flex w-full max-w-md flex-col gap-3 rounded-xl border border-border bg-card p-4"
+    >
+      <DropArea state={state} isDisabled={isBusy} handlers={handlers} />
+      <ErrorBanner state={state} />
       <FileRow state={state} handlers={handlers} />
-      <AlertBanner state={state} />
       <FooterActions state={state} handlers={handlers} />
-    </div>
+    </form>
   );
 }
 
@@ -131,12 +140,11 @@ function DropArea({
   isDisabled,
   handlers,
 }: {
-  state: UploadPanelState;
+  state: EmbedCardState;
   isDisabled: boolean;
-  handlers: UploadPanelHandlers;
+  handlers: EmbedCardHandlers;
 }) {
   const forceDropTarget = state.kind === "dragOver";
-  const isInvalid = state.kind === "fieldError";
 
   return (
     <AriaDropZone
@@ -160,7 +168,8 @@ function DropArea({
           (isDropTarget || forceDropTarget) &&
             "border-solid border-primary bg-primary/10",
           isFocusVisible && "outline-2 outline-offset-2 outline-ring",
-          isInvalid && "border-destructive/50 bg-destructive/5",
+          // Not tinted red on an error. The banner says what went wrong, and
+          // this zone is the way out of it rather than the thing at fault.
           isDisabled && "pointer-events-none opacity-60",
         )
       }
@@ -197,19 +206,31 @@ function DropArea({
   );
 }
 
-/* ------------------------------------------------------------- field error */
+/* -------------------------------------------------------------- error banner */
 
-function FieldError({ state }: { state: UploadPanelState }) {
-  if (state.kind !== "fieldError") return null;
+/**
+ * One slot for every message, directly under the zone the message is about.
+ * Errors used to be split between a line here and a banner further down, which
+ * was two treatments for one idea.
+ */
+function ErrorBanner({ state }: { state: EmbedCardState }) {
+  const message =
+    state.kind === "error" || state.kind === "serverError"
+      ? state.message
+      : state.kind === "job"
+        ? state.alert
+        : undefined;
+
+  if (!message) return null;
 
   return (
-    <p
+    <div
       role="alert"
-      className="flex items-start gap-1.5 text-xs text-destructive"
+      className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
     >
       <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
-      <span>{state.message}</span>
-    </p>
+      <span>{message}</span>
+    </div>
   );
 }
 
@@ -219,20 +240,19 @@ function FileRow({
   state,
   handlers,
 }: {
-  state: UploadPanelState;
-  handlers: UploadPanelHandlers;
+  state: EmbedCardState;
+  handlers: EmbedCardHandlers;
 }) {
   if (
     state.kind === "idle" ||
     state.kind === "dragOver" ||
-    state.kind === "dragRejected" ||
-    state.kind === "fieldError"
+    state.kind === "error"
   ) {
     return null;
   }
 
-  // While the request is in flight the attachment is inert. The only progress
-  // signal is the spinner on the Embed button.
+  // While the request is in flight the card is inert. The only progress signal
+  // is the spinner on the Embed button.
   const isInert = state.kind === "uploading";
 
   return (
@@ -243,20 +263,11 @@ function FileRow({
         aria-disabled={isInert || undefined}
       >
         <AttachmentMedia>
-          <FileIcon state={state} />
+          <FileText aria-hidden />
         </AttachmentMedia>
         <AttachmentContent>
           <AttachmentTitle>{state.file.fileName}</AttachmentTitle>
-          {/*
-            The description truncates by default, which is right for a meta
-            line but wrong for a failure reason. Let those wrap in full.
-          */}
-          <AttachmentDescription
-            className={cn(
-              state.kind === "parseError" &&
-                "overflow-visible whitespace-normal text-clip",
-            )}
-          >
+          <AttachmentDescription>
             <FileMeta state={state} />
           </AttachmentDescription>
         </AttachmentContent>
@@ -279,43 +290,29 @@ function FileRow({
   );
 }
 
-/** Maps a panel state onto the Attachment component's own state prop. */
+/**
+ * Maps a card state onto the Attachment component's own state prop.
+ *
+ * A server error is deliberately not `error` here. Nothing is wrong with the
+ * file, only with the attempt to send it, and a red card would say the opposite.
+ * The banner above carries that message on its own.
+ */
 function attachmentStateFor(
-  state: UploadPanelState,
+  state: EmbedCardState,
 ): "idle" | "uploading" | "processing" | "error" | "done" {
   switch (state.kind) {
     case "parsing":
       return "processing";
     case "uploading":
       return "uploading";
-    case "parseError":
-    case "serverError":
-      return "error";
     case "job":
-      if (state.status === "failed") return "error";
-      if (state.status === "ready") return "done";
-      return "processing";
+      return state.status === "ready" ? "done" : "processing";
     default:
       return "done";
   }
 }
 
-function FileIcon({ state }: { state: UploadPanelState }) {
-  if (state.kind === "parseError") {
-    const Icon =
-      state.icon === "lock"
-        ? Lock
-        : state.icon === "scan"
-          ? ScanText
-          : state.icon === "corrupt"
-            ? FileX
-            : CircleAlert;
-    return <Icon aria-hidden />;
-  }
-  return <FileText aria-hidden />;
-}
-
-function FileMeta({ state }: { state: UploadPanelState }) {
+function FileMeta({ state }: { state: EmbedCardState }) {
   switch (state.kind) {
     case "parsing":
       return (
@@ -324,22 +321,14 @@ function FileMeta({ state }: { state: UploadPanelState }) {
         </>
       );
     case "parsed":
-      return (
-        <>
-          {state.pageCount} pages &middot; {state.file.sizeLabel}
-        </>
-      );
-    // The reason lives here so the error is not signalled by color alone.
-    case "parseError":
-      return <>{state.message}</>;
-    case "uploading":
-      return <>Uploading {state.pageCount} pages of text</>;
     case "serverError":
       return (
         <>
           {state.pageCount} pages &middot; {state.file.sizeLabel}
         </>
       );
+    case "uploading":
+      return <>Uploading text</>;
     case "job":
       return <>{state.detail}</>;
     default:
@@ -351,8 +340,8 @@ function FileAction({
   state,
   handlers,
 }: {
-  state: UploadPanelState;
-  handlers: UploadPanelHandlers;
+  state: EmbedCardState;
+  handlers: EmbedCardHandlers;
 }) {
   switch (state.kind) {
     case "parsing":
@@ -363,7 +352,6 @@ function FileAction({
       );
     case "parsed":
     case "serverError":
-    case "parseError":
       return (
         <Button
           variant="ghost"
@@ -377,70 +365,22 @@ function FileAction({
     // No spinner while uploading. The Embed button already carries one.
     case "uploading":
       return null;
+    // Same for a job still running: the button spins and the file name
+    // shimmers, so a third moving thing would only repeat them.
     case "job":
-      return <StatusPill status={state.status} />;
+      return state.status === "ready" ? <ReadyPill /> : null;
     default:
       return null;
   }
 }
 
-function StatusPill({
-  status,
-}: {
-  status: "pending" | "processing" | "ready" | "failed";
-}) {
-  const base =
-    "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium";
-
-  if (status === "pending") {
-    return (
-      <span className={cn(base, "bg-muted text-muted-foreground")}>Pending</span>
-    );
-  }
-  if (status === "processing") {
-    return (
-      <span className={cn(base, "bg-muted text-foreground")}>
-        <LoaderCircle className="size-3 animate-spin" aria-hidden />
-        Processing
-      </span>
-    );
-  }
-  if (status === "ready") {
-    return (
-      <span className={cn(base, "bg-primary text-primary-foreground")}>
-        <CircleCheck className="size-3" aria-hidden />
-        Ready
-      </span>
-    );
-  }
+/** The one state the run rests at, and it does not move. */
+function ReadyPill() {
   return (
-    <span className={cn(base, "bg-destructive/10 text-destructive")}>
-      <CircleAlert className="size-3" aria-hidden />
-      Failed
+    <span className="inline-flex items-center gap-1.5 rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground">
+      <CircleCheck className="size-3" aria-hidden />
+      Ready
     </span>
-  );
-}
-
-/* ------------------------------------------------------------ alert banner */
-
-function AlertBanner({ state }: { state: UploadPanelState }) {
-  const message =
-    state.kind === "serverError"
-      ? state.message
-      : state.kind === "job"
-        ? state.alert
-        : undefined;
-
-  if (!message) return null;
-
-  return (
-    <div
-      role="alert"
-      className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
-    >
-      <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
-      <span>{message}</span>
-    </div>
   );
 }
 
@@ -448,16 +388,16 @@ function AlertBanner({ state }: { state: UploadPanelState }) {
 
 /**
  * Embed is never disabled as a validation gate. Pressing it with no file
- * produces a field error under the zone instead, which is a message the user
- * can act on rather than a dead control with no explanation. It is only
- * disabled while work is genuinely in flight.
+ * produces a message under the zone instead, which is something the reader can
+ * act on rather than a dead control with no explanation. It is only disabled
+ * while work is genuinely in flight.
  */
 function FooterActions({
   state,
   handlers,
 }: {
-  state: UploadPanelState;
-  handlers: UploadPanelHandlers;
+  state: EmbedCardState;
+  handlers: EmbedCardHandlers;
 }) {
   if (state.kind === "job" && state.status === "ready") {
     return (
@@ -469,51 +409,28 @@ function FooterActions({
     );
   }
 
-  if (state.kind === "job" && state.status === "failed") {
-    return (
-      <div className="flex justify-end">
-        <Button type="submit" variant="outline">
-          <RotateCcw />
-          Try again
-        </Button>
-      </div>
-    );
-  }
-
-  if (state.kind === "job") {
-    return (
-      <div className="flex justify-end">
-        <Button disabled>Embed</Button>
-      </div>
-    );
-  }
-
-  if (state.kind === "uploading") {
+  // Reading the pages, sending them, and indexing them are one wait to the
+  // person watching, so one spinner covers all three and the label never
+  // changes. Swapping either partway would read as the work starting over at
+  // the moment it is furthest along.
+  if (
+    state.kind === "parsing" ||
+    state.kind === "uploading" ||
+    state.kind === "job"
+  ) {
     return (
       <div className="flex justify-end">
         <Button disabled>
           <LoaderCircle className="animate-spin" />
-          Embedding
+          Embed
         </Button>
-      </div>
-    );
-  }
-
-  // Extraction is real work in flight, and there is nothing to send until it
-  // finishes, so this is a busy state rather than a validation gate.
-  if (state.kind === "parsing") {
-    return (
-      <div className="flex justify-end">
-        <Button disabled>Embed</Button>
       </div>
     );
   }
 
   return (
     <div className="flex justify-end">
-      <Button type="submit">
-        {state.kind === "serverError" ? "Try again" : "Embed"}
-      </Button>
+      <Button type="submit">Embed</Button>
     </div>
   );
 }

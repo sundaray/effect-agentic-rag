@@ -1,8 +1,8 @@
 import { ClientOnly, createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 
+import { EmbedForm } from "@/components/embed/embed-form";
 import { SavedDocuments } from "@/components/home/saved-documents";
-import { UploadForm } from "@/components/upload/upload-form";
 
 export const Route = createFileRoute("/")({
   component: Home,
@@ -23,7 +23,7 @@ function Home() {
           </h1>
         </div>
 
-        <UploadForm onActiveDocument={setActiveDocId} />
+        <EmbedForm onActiveDocument={setActiveDocId} />
 
         {/*
           The saved list lives in localStorage, which the server cannot read, so

@@ -79,7 +79,7 @@ export type ChatComposerHandlers = {
 /**
  * Presentational. Takes a state, renders it. Every handler is optional, which
  * is what lets the states gallery render all of these with no API behind them.
- * Mirrors the UploadPanel / UploadForm split on the homepage.
+ * Mirrors the EmbedCard / EmbedForm split on the homepage.
  */
 export function ChatComposer({
   state,
