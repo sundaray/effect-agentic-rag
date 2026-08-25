@@ -1,0 +1,228 @@
+---
+title: Storing Vectors in a Vector Database
+order: 4
+status: paid
+wip: false
+---
+
+After embedding each chunk, we have an array of objects where each one carries the chunk's text, its page number, and a vector (a list of numbers that represents the chunk's meaning). The next step is to store these vectors somewhere we can search through them later. That "somewhere" is a vector database.
+
+## What is a vector database?
+
+A traditional database (whether SQL or NoSQL) stores structured data, rows in tables or JSON documents in collections, and finds results by matching exact values. You query it with conditions like "find all orders where status equals shipped" or "find the user whose email is alice@example.com." The database compares the values in each record against the values in your query, looking for exact matches.
+
+A vector database is built for a different kind of query. Instead of asking "find rows where this column equals this value," you ask "find the vectors most similar to this vector." It stores vectors (arrays of numbers) and uses a mathematical function to calculate how close any two vectors are. The vectors with the smallest distance to your query vector are the most relevant results.
+
+This is what makes semantic search possible. When a user asks a question, we convert that question into a vector (as described in the previous chapter) and hand it to the vector database: "which stored vectors are closest to this one?" The closest vectors correspond to the chunks of text whose meaning is most similar to the question. No keyword matching is involved. The database is doing math on numbers, not scanning for words.
+
+In our application, we use Cloudflare Vectorize as our vector database.
+
+## Creating an index
+
+Before you can store any vectors, you need to create an **index**. An index is the core structure inside the vector database that holds your vectors and enables searching through them. You can think of it as the equivalent of a table in a SQL database: it is the container you insert data into and query against.
+
+Creating an index requires two configuration decisions that are locked in at creation time and cannot be changed afterward:
+
+1. **Dimensions**: how many numbers each vector contains. This must match the output of the embedding model you are using. In the previous chapter, we configured our embedding model to produce vectors with 512 numbers, so the index must be configured for 512 dimensions. If there is a mismatch, meaning the vectors you try to insert have a different number of dimensions than what the index expects, the insert will fail.
+
+2. **Distance metric**: the mathematical function the database will use to measure how similar two vectors are. We will look at the available options in detail in the next section.
+
+Here is the code that creates our Vectorize index:
+
+```ts title="alchemy.run.ts"
+import { EMBEDDING_DIMENSIONS } from "./src/server/embedding-config";
+
+export const VectorIndex = Cloudflare.Vectorize.Index("VectorIndex", {
+  dimensions: EMBEDDING_DIMENSIONS,
+  metric: "cosine",
+});
+```
+
+`EMBEDDING_DIMENSIONS` is the same constant from the embedding config file we saw in the previous chapter. By importing it here instead of writing the number directly, we guarantee that the index and the embedding model always agree on the number of dimensions. If someone changes the constant, both the model call and the index definition stay in sync.
+
+The `metric` is set to `"cosine"`. Let's understand what distance metrics are, what options are available, and why we chose this one.
+
+## Distance metrics
+
+When you query a vector database, it needs to compare your query vector against every stored vector and decide which ones are "closest." But what does "closest" mean for two lists of numbers? That is what a distance metric defines. It is the mathematical formula the database applies to every pair of vectors to produce a similarity score.
+
+Different formulas measure similarity in different ways. Here are the three most common ones.
+
+**Cosine similarity**
+
+In the previous chapter, we learned that cosine similarity measures the angle between two vectors rather than the straight-line distance between them. Here is why that matters for text.
+
+Imagine two chunks of text that describe the same idea, but one is a short sentence and the other is a long paragraph. Their embedding vectors will point in a similar direction in that high-dimensional space (because the meaning is similar), but the longer text's vector may have numbers that are overall larger in magnitude. Cosine similarity ignores this difference in magnitude. It only cares about the direction the vectors point. Two vectors pointing in the same direction get a high score regardless of how "big" or "small" their numbers are.
+
+The result is a score between -1 and 1:
+
+- **1** means the two vectors point in exactly the same direction (the texts have the same meaning).
+- **0** means the vectors are perpendicular (the texts are unrelated).
+- **-1** means the vectors point in opposite directions (the texts are maximally dissimilar).
+
+In practice, most text embeddings produce scores in the 0 to 1 range. A score of 0.85 between a question and a chunk means their meanings are closely aligned. A score of 0.15 means they have little to do with each other.
+
+**Euclidean distance**
+
+Euclidean distance is the straight-line distance between two points in space, the same formula you may remember from geometry for calculating the distance between two points on a graph. Applied to vectors, it measures how far apart they are in raw numerical terms. A score of 0 means the vectors are identical; larger numbers mean they are farther apart.
+
+The downside for text embeddings is that euclidean distance is sensitive to magnitude. Two texts with similar meaning but different lengths can produce vectors that are numerically far apart even though they point in a similar direction. This can make the similarity scores less reliable compared to cosine.
+
+**Dot product**
+
+Dot product multiplies the corresponding numbers in two vectors and adds up all the results. It combines both direction and magnitude into a single score. A higher dot product means the vectors are more aligned. Dot product is fast to compute, but its scores are harder to interpret because they blend direction and size together, and they have no fixed range (unlike cosine's -1 to 1).
+
+**Why we chose cosine**
+
+We use cosine similarity for two reasons. First, OpenAI, the provider of our embedding model, [recommends cosine similarity](https://platform.openai.com/docs/guides/embeddings) for use with their embeddings. Second, because it ignores magnitude and focuses only on direction, it gives consistent results whether the input text was a short sentence or a long paragraph.
+
+In practice, the choice of distance metric often does not make a dramatic difference in result quality. OpenAI's own documentation notes that "the choice of distance function typically doesn't matter much." But cosine similarity is the most widely used default and the safest starting point, which is why we use it here.
+
+## What goes into the database
+
+Now that the index exists, let's look at what we actually store in it. Each entry in the vector database is called a **vector record**. Here is the shape of a record in our application:
+
+```ts title="server/adapters/vector-store-service.ts"
+export interface VectorRecord {
+  readonly id: string;
+  readonly values: ReadonlyArray<number>;
+  readonly metadata: {
+    readonly docId: string;
+    readonly page: number;
+    readonly text: string;
+  };
+}
+```
+
+And here is a concrete example of what one record looks like with realistic data:
+
+```ts
+{
+  id: "abc123-0",
+  values: [0.021, -0.047, 0.013, 0.058, -0.031, ...],  // 512 numbers
+  metadata: {
+    docId: "abc123",
+    page: 3,
+    text: "The reactor must not exceed 350 degrees Celsius during normal operation. All safety valves should be inspected quarterly..."
+  }
+}
+```
+
+Let's go through each field:
+
+- **`id`**: A unique string that identifies this vector in the index. We construct it by combining the document ID and the chunk's position: `${docId}-${chunkIndex}`. So the first chunk of document `abc123` gets the ID `abc123-0`, the second chunk gets `abc123-1`, and so on. This pattern is called a **deterministic ID** because the same document will always produce the same IDs. We will come back to why this matters when we discuss upsert below.
+
+- **`values`**: The embedding vector, the array of numbers produced by the embedding model in the previous step. This is the numerical representation of the chunk's meaning, and it is what the database uses to compute similarity when you search it.
+
+- **`metadata`**: A set of key-value pairs attached to the vector. The database does not use metadata for similarity calculations. It is there so that when a search returns matching vectors, you can read the associated information without needing to look it up from a separate database. Let's look at metadata in more detail.
+
+## Metadata
+
+Metadata is extra information that you attach to a vector when you insert it. You can think of it as a label: the vector database stores it alongside the vector and hands it back to you whenever that vector appears in search results, but it does not factor into the similarity math.
+
+In our application, we store three pieces of metadata on each vector:
+
+- **`docId`**: The ID of the document this chunk came from. We need this for filtering, which is explained in the next section.
+- **`page`**: The page number of the PDF this chunk was extracted from. We use this later to tell the user which page the answer came from in the chat response.
+- **`text`**: The original chunk text itself. We store the full text of the chunk so that when a search finds the most similar vectors, we can immediately read the text they represent. This is the text that gets sent to the language model as context when generating an answer.
+
+You might wonder: why store the chunk text inside the vector database instead of keeping it in a separate database? The reason is simplicity. If we stored text elsewhere, every search result would require a second lookup ("vector 42 matched, now go fetch its text from the other database"). By co-locating the text with the vector, one query gives us everything we need: the similarity score, the page number, and the text itself.
+
+## Metadata filtering
+
+Imagine your vector database contains chunks from many different documents uploaded by many different users. When a user asks a question about their specific document, you do not want the search to return chunks from someone else's document. You need a way to tell the database: "only consider vectors that belong to this particular document."
+
+This is what metadata filtering does. It lets you attach a condition to your query: "find the most similar vectors, but only among those where `docId` equals this value." The database applies this filter first, narrowing down the candidates to just the vectors from that document, and then performs the similarity search on that smaller set. Vectors from other documents are never even considered.
+
+For this to work in Cloudflare Vectorize, you cannot just filter on any metadata field out of the box. You must declare in advance which metadata fields you intend to filter on. This declaration is called a **metadata index**. Here is where we create ours:
+
+```ts title="alchemy.run.ts"
+yield *
+  Cloudflare.Vectorize.MetadataIndex("DocIdMetadataIndex", {
+    indexName: vectorIndex.indexName,
+    propertyName: "docId",
+    indexType: "string",
+  });
+```
+
+This tells Vectorize: "I will need to filter on the `docId` field, and its values are strings." Vectorize then builds an internal lookup structure for that field so it can quickly find all vectors that share a given `docId` without scanning through the entire index. Without this metadata index declaration, you cannot filter on `docId` at query time.
+
+You only need to create metadata indexes for fields you filter on during queries. We do not create metadata indexes for `page` or `text` because we never filter on those. We only read their values from the search results.
+
+## Why upsert, not insert
+
+There are two ways to add vectors to a database: **insert** and **upsert**.
+
+**Insert** adds new vectors, but if a vector with the same ID already exists in the index, the existing one stays unchanged. The new vector is silently discarded. So if you insert a vector with ID `abc123-0` and that ID is already present, nothing happens.
+
+**Upsert** (a combination of "update" and "insert") also adds new vectors, but if a vector with the same ID already exists, it overwrites the old one with the new data. An important detail: upsert does not merge the old and new data together. It replaces the existing vector in full, meaning the old values and all of the old metadata are completely overwritten by the new ones.
+
+We use upsert because our vector IDs are deterministic. Remember, the ID pattern is `${docId}-${chunkIndex}`. If a user re-uploads a document (perhaps they corrected a typo in the PDF and uploaded it again), the same document ID produces the same chunk indexes, which produce the same vector IDs. With upsert, the old vectors from the previous upload are automatically replaced by the fresh ones. We do not need to find and delete the old vectors first, and we do not end up with stale duplicates sitting in the index.
+
+## The `indexChunks` method
+
+With all the concepts in place, let's look at the code that stores vectors in the database. Here is the core of the `indexChunks` function with retry logic and error handling removed for clarity:
+
+```ts title="server/adapters/vector-store-service.ts"
+function indexChunks(records: ReadonlyArray<VectorRecord>) {
+  return index.upsert(
+    records.map((record) => ({
+      id: record.id,
+      values: [...record.values],
+      metadata: {
+        docId: record.metadata.docId,
+        page: record.metadata.page,
+        text: record.metadata.text,
+      },
+    })),
+  );
+}
+```
+
+The function takes an array of `VectorRecord` objects and maps each one into the format that Vectorize expects: an object with `id`, `values`, and `metadata`. It then passes the entire array to `index.upsert()`, which sends all the vectors to Vectorize in a single call.
+
+### Writes are asynchronous
+
+`upsert()` returns a **mutation ID**, a unique string that identifies this write operation. But here is something that might surprise you if you are used to traditional databases: **the vectors are not immediately searchable after `upsert()` returns.**
+
+In a traditional database, when an insert or update operation completes, the data is visible to queries right away. Vectorize works differently. When `upsert()` completes, the vectors have been received and durably stored, but they have not yet been added to the searchable index. Behind the scenes, Vectorize runs a separate job to incorporate the new vectors into its index structure. Until that job finishes, a query against the index will not find the vectors you just wrote. This typically takes a few seconds.
+
+The mutation ID is how you track whether the write has been processed. You can check whether the index has caught up to your mutation, and only then consider the vectors available for search.
+
+Why does this matter in practice? Imagine a user uploads a PDF. The application extracts the text, splits it into chunks, embeds them, and upserts the vectors. If the application immediately tells the user "your document is ready" and the user asks a question, the similarity search could return no results, because Vectorize has not finished processing the write yet. The vectors are sitting in the database, but they are invisible to queries for those few seconds.
+
+To avoid this, our application does not mark a document as ready until it confirms that the Vectorize mutation has been fully processed and the vectors are searchable. Only then can the user start asking questions.
+
+## How the consumer builds the records
+
+The `indexChunks` method receives ready-made `VectorRecord` objects. But where do those objects come from? They are assembled in the ingestion consumer, the part of the application that processes uploaded documents. Here is the relevant code:
+
+```ts title="server/ingestion/consumer.ts"
+yield *
+  vectors.indexChunks(
+    embedded.map((chunk, chunkIndex) => ({
+      id: `${job.docId}-${chunkIndex}`,
+      values: chunk.embedding,
+      metadata: { docId: job.docId, page: chunk.page, text: chunk.text },
+    })),
+  );
+```
+
+`embedded` is the array of embedded chunks from the previous step. Each chunk has an `embedding` (the vector), `text` (the original text), and `page` (the page number). The `.map()` transforms each embedded chunk into a `VectorRecord`:
+
+1. **The ID**: `${job.docId}-${chunkIndex}` produces a deterministic, unique identifier. If the document `abc123` was split into 15 chunks, they get IDs from `abc123-0` through `abc123-14`.
+2. **The values**: The embedding vector produced by the embedding model.
+3. **The metadata**: The document ID (for filtering), the page number (for citing the source), and the chunk text (for sending to the language model).
+
+The resulting array is passed directly to `indexChunks`, which upserts all of them into Vectorize.
+
+## Putting it all together
+
+Here is the full picture of what happens after the embedding step:
+
+1. Each embedded chunk is transformed into a vector record with a deterministic ID, the embedding vector as its values, and metadata containing the document ID, page number, and original text.
+2. All records are passed to `indexChunks`, which calls `upsert()` on the Vectorize index.
+3. Vectorize receives the vectors and begins processing the write. After a few seconds, the new vectors become searchable.
+4. Later, when a user asks a question, their question is embedded into a vector using the same model and the same number of dimensions. That question vector is sent to the vector database along with a metadata filter for the specific document. Vectorize narrows the search to only vectors belonging to that document, calculates the cosine similarity between the question vector and each candidate, and returns the closest matches along with their metadata, including the original chunk text and the page number.
+
+That chunk text is what gets sent to the language model as context for generating an answer. The next chapter will cover that retrieval and answer-generation step.

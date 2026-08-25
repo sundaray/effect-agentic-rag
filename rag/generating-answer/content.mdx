@@ -1,0 +1,227 @@
+---
+title: Generating the Answer
+order: 6
+status: paid
+wip: false
+---
+
+After retrieving the relevant text chunks from the vector database, we have the raw material needed to answer the user's question. The chunks contain the specific passages from the document whose meaning is closest to what the user asked. The final step is to send those chunks, along with the question, to a language model and have it compose an answer. This is the "G" in RAG: **Generation**.
+
+But we do not just hand the chunks to the model and say "answer this." We need to tell the model how to behave: stick to the provided text, do not make things up, and cite page numbers. This is done through a carefully written prompt.
+
+## The system instruction
+
+The prompt starts with a system instruction that sets the rules for how the model should behave:
+
+```ts title="server/chat/prompt.ts"
+const systemInstruction = `You answer questions about a single document.
+
+Use only the excerpts in the context below. Do not use outside knowledge and do not guess.
+If the context does not answer the question, say thover it.
+Keep answers short and plain. Mention page numbers when they help the reader find the passage.`;
+```
+
+Let's go through each rule.
+
+**"You answer questions about a single document."**
+
+This sets the model's role. It is not a general-purcument-specific question-answering tool. This framing helps the model stay focused on the task.
+
+**"Use only the excerpts in the context below. Do not use outside knowledge and do not guess."**
+
+This is the most important line in the entire prompt. A language model like GPT has been trained on vast amounts of text from the
+internet. It "knows" a lot of things. If you ask itduce a plausible-sounding answer from its trainingdata alone, even without seeing your document. That is a problem. The user uploaded a specific document and wants answers from
+that document, not from the model's general knowledlends in information from its training data, the user has no way to tell which parts came from their document and which parts the model filled in on its own.
+
+This is where the term **augmented** in RAG comes from. We are not asking the model to answer from scratch. We are augmenting its
+input with specific text that we retrieved from the constraining it to draw its answer only from thattext. The model's job is not to "know" the answer. Its job is to read the provided excerpts, understand the question, and compose
+a clear response using only what the excerpts say. he augmentation. The constraint to use only thosechunks is what makes the augmentation meaningful.
+
+Without this constraint, you would have generation without grounding. The model might produce a correct answer, or it might
+produce something that sounds correct but is fabric every claim in the answer should trace back to aspecific passage the user can verify.
+
+**"If the context does not answer the question, say that the document does not cover it."**
+
+This is the safety net. Without this rule, the model would try to answer every question, even when the provided chunks contain
+nothing relevant. It might start guessing or drawinolating the previous rule. By explicitly telling itwhat to do when the context falls short, we get a predictable, honest response instead of a fabricated one.
+
+**"Keep answers short and plain."**
+
+Language models tend to be verbose by default. They will add qualifiers, restate the question, and pad the answer with filler.
+This rule pushes the model toward direct, concise ring a document they already have access to. They want a quick answer, not an essay.
+
+**"Mention page numbers when they help the reader find the passage."**
+
+This turns the model into a citation tool. Because each chunk in the context is labeled with its page number (as we will see in
+the next section), the model can reference those pats the user go straight to the relevant page in their PDF and verify the answer for themselves.
+
+## Assembling the prompt
+
+With the system instruction defined, the next step is to assemble the full prompt that gets sent to the model. This happens in two
+parts: formatting the retrieved chunks into a conteerything into a message array.
+
+**Formatting the context block**
+
+```ts title="server/chat/prompt.ts"
+function contextBlock(chunks: ReadonlyArray<RetrievedChunk>) {
+  return chunks
+    .map((chunk) => `[page ${chunk.page}]\n${chunk.text}`)
+    .join("\n\n");
+}
+```
+
+This takes the array of retrieved chunks and formatcerpt. Each chunk gets a `[page N]` header followedby its text. The chunks are separated by blank lines. Here is what the output looks like for two chunks:
+
+```
+[page 4]
+All safety valves should be inspected quarterly. Emergency shutoff
+procedures must be posted within 3 meters of each s
+
+[page 7]
+Operators must complete the safety certification program before
+handling any pressurized equipment. Re-certificatio
+every 12 months...
+```
+
+The `[page N]` labels serve two purposes. First, thrmation it needs to cite pages in its answer (because the system instruction told it to "mention page numbers when they help the reader"). Second, they visually separate the excerpts
+so the model can tell where one chunk ends and the
+
+**Building the message array**
+
+```ts title="server/chat/prompt.ts"
+export function groundedPrompt(
+  chunks: ReadonlyArray<RetrievedChunk>,
+  question: string,
+): ReadonlyArray<ChatMessage> {
+  return [
+    { role: "system", content: systemInstruction },
+    {
+      role: "user",
+      content: `Context:\n\n${contextBlock(chunks)}\n\nQuestion: ${question}`,
+    },
+  ];
+}
+```
+
+The prompt is an array of two messages:
+
+1. A **system message** containing the system instruction. This tells the model its role and rules.
+2. A **user message** containing the context (the fby the question.
+
+The user message is structured so that the context on comes last. This is deliberate. Language modelsprocess text sequentially, and placing the question at the end means the model reads all the relevant excerpts before it sees what
+it needs to answer. It has the full picture before
+
+Here is a concrete example of what the complete use
+
+```
+Context:
+
+[page 4]
+All safety valves should be inspected quarterly. Em
+procedures must be posted within 3 meters of each station...
+
+[page 7]
+Operators must complete the safety certification pr
+handling any pressurized equipment. Re-certification is required
+every 12 months...
+
+Question: What are the safety guidelines?
+```
+
+## When no chunks are retrieved
+
+Sometimes the retrieval step from the previous chapter returns zero chunks. This happens when none of the stored vectors scored
+above the minimum similarity threshold of 0.3. The ontain anything relevant to the question.
+
+In that case, there is no point calling the languagt to give it, and the system instruction says to tell the user that the document does not cover the topic. We would be spending API tokens to get a response we can predict in advance.
+So we skip the model call entirely and return a har
+
+```ts title="server/chat/prompt.ts"
+export const noContextAnswer =
+  "I could not find anything about that in this doc
+```
+
+Here is the check in the chat service that handles this:
+
+```ts title="server/chat/service.ts"
+if (chunks.length === 0) {
+  return Stream.make({ type: "token", text: noContextAnswer }, sources);
+}
+```
+
+If `chunks` is empty, the function returns the cannout calling the model. This is both faster for theuser (no waiting for a model response) and cheaper (no API cost).
+
+## Streaming the answer
+
+When chunks are available, we send the assembled prompt to the language model and stream the response back to the user. Here is
+the core of the `streamAnswer` method from the chaterror handling removed for clarity:
+
+```ts title="server/adapters/chat-completion-servic
+function streamAnswer(messages: ReadonlyArray<ChatMessage>) {
+  return LanguageModel.streamText({ prompt: message
+    Stream.filterMap((part) =>
+      part.type === "text-delta"
+        ? Result.succeed(part.delta)
+        : Result.fail(part),
+    ),
+  );
+}
+```
+
+`LanguageModel.streamText()` sends the message arraion API and returns a stream of parts. The model does not produce the entire answer at once. It generates text one small piece at a time, and each piece arrives as a separate event.
+These events have different types. The ones we careents, which contain the actual words of the answer.Other event types (like usage statistics or completion signals) are filtered out.
+
+Why stream instead of waiting for the complete answer? Because the model can take several seconds to generate a full response. If
+we waited for the entire answer before showing anyt at a blank screen with no feedback. Streaming letsthe user see words appearing as the model produces them, which feels much more responsive.
+
+Here is where the chat service calls `streamAnswer` with the assembled prompt:
+
+```ts title="server/chat/service.ts"
+const answer = chatCompletion
+  .streamAnswer(groundedPrompt(chunks, payload.question))
+  .pipe(Stream.map((text): AnswerEvent => ({ type: "token", text })));
+```
+
+Each text piece from the stream is wrapped in a `token` event and sent to the client. On the frontend, each token event appends
+its text to the answer the user sees, making the re.
+
+## Citing the pages
+
+After the answer finishes streaming, we send one fiser which pages the answer drew from:
+
+```ts title="server/chat/service.ts"
+const sources: AnswerEvent = {
+  type: "sources",
+  pages: pagesOf(chunks.map((chunk) => chunk.page)),
+};
+```
+
+`pagesOf` takes the page numbers from all retrieved chunks, removes duplicates, and sorts them in ascending order:
+
+```ts title="server/chat/service.ts"
+function pagesOf(pages: ReadonlyArray<number>) {
+  return [...new Set(pages)].sort(
+    (firstPage, secondPage) => firstPage - secondPa,
+  );
+}
+```
+
+If four chunks were retrieved and two came from page 4 and two came from page 7, `pagesOf` produces `[4, 7]`. This array is sent
+as the `sources` event after the last `token` eventage numbers are displayed below the answer so theuser knows exactly where in the PDF to look if they want to verify or read more.
+
+This is the reason we stored the `page` number in the vector metadata back in chapter 4. It travels through the entire pipeline,
+from extraction to chunking to embedding to storagecan appear here, under the answer, as a citation.
+
+## From question to answer
+
+Here is the complete picture of what happens when agets an answer:
+
+1. The user's question is embedded into a vector usensions used during ingestion.
+2. That vector is sent to the Vectorize index with a metadata filter for the user's document. Vectorize returns the top 4 closest
+   chunks.
+3. Any chunk with a similarity score below 0.3 is discarded.
+4. If no chunks survive, a hardcoded "I could not f this document" response is returned without callingthe language model.
+5. If chunks survive, they are formatted into label` headers and combined with the question into aprompt.
+6. The prompt is sent to OpenAI's chat completion Atruction that constrains the model to use only theprovided excerpts.
+7. The model's response is streamed back to the use appear as they are generated.
+8. After the answer finishes, the page numbers from the retrieved chunks are sent as a final event, giving the user a citation they can use to find the relevant passages in their

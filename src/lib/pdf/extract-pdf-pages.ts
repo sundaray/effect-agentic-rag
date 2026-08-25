@@ -72,7 +72,7 @@ export async function extractPdfPages(
       options.onProgress(pageNumber, pagesTotal);
     }
 
-    if (pages.every((p) => p.text.length === 0)) {
+    if (pages.every((page) => page.text.length === 0)) {
       return { ok: false, failure: "noSelectableText" };
     }
 

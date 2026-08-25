@@ -1,0 +1,153 @@
+---
+title: Splitting Text into Chunks
+order: 2
+status: paid
+wip: false
+---
+
+Once we have extracted the text from each page, the next step is to split it into smaller pieces called chunks. We do this using a LangChain helper called `RecursiveCharacterTextSplitter`. I'll explain what it does and how it works below:
+
+```ts title="server/adapters/chunking-service.ts"
+import { Context, Data, Effect, Layer } from "effect";
+import { Document } from "@langchain/core/documents";
+import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
+
+export interface PageText {
+  readonly text: string;
+  readonly page: number;
+}
+
+export interface TextChunk {
+  readonly text: string;
+  readonly page: number;
+}
+
+export class ChunkingError extends Data.TaggedError("ChunkingError")<{
+  readonly cause: string;
+}> {}
+
+/* ============================================================
+ * 1. DEFINITION
+ * ============================================================ */
+export class ChunkingService extends Context.Service<
+  ChunkingService,
+  {
+    chunkPages: (
+      pages: ReadonlyArray<PageText>,
+    ) => Effect.Effect<ReadonlyArray<TextChunk>, ChunkingError>;
+  }
+>()("rag/ChunkingService") {}
+
+/* ============================================================
+ * 2. IMPLEMENTATION
+ * ============================================================ */
+
+export const chunkingServiceLive = Layer.sync(ChunkingService, () => {
+  const splitter = new RecursiveCharacterTextSplitter({
+    chunkSize: 1000,
+    chunkOverlap: 200,
+  });
+
+  function chunkPages(pages: ReadonlyArray<PageText>) {
+    return Effect.tryPromise({
+      try: () => {
+        const pageDocuments = pages.map(
+          (pageText) =>
+            new Document({
+              pageContent: pageText.text,
+              metadata: { page: pageText.page },
+            }),
+        );
+        return splitter.splitDocuments(pageDocuments);
+      },
+      catch: (error) => new ChunkingError({ cause: String(error) }),
+    }).pipe(
+      Effect.map((chunkDocuments) =>
+        chunkDocuments.map((chunkDocument) => ({
+          text: chunkDocument.pageContent,
+          page: Number(chunkDocument.metadata.page ?? 0),
+        })),
+      ),
+      Effect.tapError((error) =>
+        Effect.logError("Chunking failed", error).pipe(
+          Effect.annotateLogs({
+            method: "ChunkingService.chunkPages",
+            pageCount: pages.length,
+          }),
+        ),
+      ),
+    );
+  }
+  return ChunkingService.of({ chunkPages });
+});
+```
+
+Let's first think about the structure of written text. A typical document organizes its content into paragraphs, where each paragraph groups related ideas together. Paragraphs are separated by blank lines (double newlines: `\n\n`). Within a paragraph, individual sentences or bullet points are separated by a single line break (`\n`). Within a line, words are separated by spaces.
+
+This structure gives us a natural strategy for splitting. We should try to cut at paragraph breaks first, because a paragraph is the smallest unit that usually contains a complete idea. If we split between paragraphs, each chunk is likely to be self-contained and meaningful on its own.
+
+But what if a single paragraph is longer than the chunk size we want? Then we move to the next best option: split at line breaks within that paragraph. Lines are a smaller unit than paragraphs, but more often than not they still respect sentence boundaries. And if a single line is still too long? We split at spaces, which at least keeps the whole words intact. Only as an absolute last resort do we cut in the middle of a word.
+
+This is exactly how `RecursiveCharacterTextSplitter` works. It holds an ordered list of separators, from the most meaningful to the least:
+
+1.  `\n\n`(paragraph breaks)
+2.  `\n` (line breaks)
+3.  ` ` (spaces)
+4.  `""` (individual characters)
+
+It starts with the first separator and splits the text along paragraph breaks. For any piece that fits within the chunk size, it's done. For any piece that's still too long, it moves down to the next separator and splits again. It keeps going until every piece fits.
+This is what the term "recursive" means here: it recurses through the separator list, using progressively finer cuts only when needed.
+
+Now that you understand what the splitter is and how it works, look at the following code:
+
+```ts
+const splitter = new RecursiveCharacterTextSplitter({
+  chunkSize: 1000,
+  chunkOverlap: 200,
+});
+```
+
+We pass an object to `RecursiveCharacterTextSplitter` with two keys: `chunkSize` and `chunkOverlap`. Let's understand what these terms mean.
+
+**Chunk size**
+
+Chunk size is the maximum length of each chunk, measured in characters (not words, not tokens, characters). Here, we set it to 1,000, which is roughly a medium-sized paragraph. Any piece of text longer than 1,000 characters will be split further using the next separator down the list, as described above.
+
+You might ask: "How do I decide what the chunk size should be?" There is no universal answer. It depends on the kind of text in your document. If your PDF has long, dense paragraphs, a larger chunk size keeps related ideas together. If it has short, self-contained sections, a smaller size avoids mixing unrelated content into the same chunk. 1,000 characters is a widely-used default that works well for general-purpose documents, and it is what we use here.
+
+**Chunk overlap**
+
+Chunk overlap is how many characters from the end of one chunk are repeated at the start of the next chunk. Here, we set it to 200 characters, which is 20% of our chunk size.
+
+So what purpose does this serve? Imagine a key idea that falls right on the boundary between two chunks. Without overlap, that idea gets cut in half: the first chunk has the setup, the second chunk has the conclusion, and neither chunk on its own tells the full story. When we later search for that idea, we might fail to find it because the relevant words are split across two separate pieces.
+
+Overlap solves this by creating a small bridge of shared text at every boundary. If an idea spans two chunks, at least one of them will contain the complete thought. The trade-off is that overlap adds some duplicate text to storage, but at 20% it is modest enough to not matter in practice.
+
+With the splitter configured, let's understand what the `chunkPages` function does. It does three things.
+
+First, it takes the array of pages (each containing a page number and its extracted text from the previous chapter) and wraps each one in a LangChain `Document`. A `Document` is LangChain's standard wrapper that pairs a piece of text (`pageContent`) with a metadata object. We set the metadata to `{ page: pageText.page }` so the splitter knows which page each piece of text came from:
+
+```ts
+const pageDocuments = pages.map(
+  (pageText) =>
+    new Document({
+      pageContent: pageText.text,
+      metadata: { page: pageText.page },
+    }),
+);
+```
+
+Next, it passes those page-level documents to `splitDocuments()`. This is where the actual splitting happens. The splitter takes each page's text, applies the recursive splitting logic, and produces a new, larger array of smaller chunk documents. It copies the original page metadata onto every chunk created from that page. So if page 5 gets split into three chunks, all three chunks carry `{ page: 5 }` in their metadata. This is how we will later tell the user which page an answer came from.
+
+```ts
+return splitter.splitDocuments(pageDocuments);
+```
+
+Finally, it maps the resulting LangChain chunk documents into our own `TextChunk` objects, keeping only the two things we need going forward: the chunk's text and the page number it came from:
+
+```ts
+chunkDocuments.map((chunkDocument) => ({
+  text: chunkDocument.pageContent,
+  page: Number(chunkDocument.metadata.page ?? 0),
+}));
+```

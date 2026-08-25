@@ -1,0 +1,203 @@
+---
+title: Retrieving Relevant Chunks
+order: 5
+status: paid
+wip: false
+---
+
+Over the past four chapters, we extracted text from a PDF, split it into chunks, converted those chunks into vectors, and stored the vectors in a vector database. All of that was tparing a document so it can be searched later.
+
+Now comes the other half. A user types a question luidelines?" and we need to find the chunks from their document that are most likely to help answer it. This step is called retrieval, the "R" in RAG (Retrieval-Augmented Generation).
+The idea is: before asking a language model to geneetrieve the specific pieces of the document that arerelevant to the question. Those pieces become the context the model reads when composing its response.
+
+## Embedding the question
+
+A vector database compares vectors to vectors. It cannot accept a text string like "What are the safety guidelines?" and search
+for it directly. So before we can search, we must c into a vector, using the same process we used fordocument chunks: send the text to an embedding model and get back a list of numbers.
+
+Here is the `embedQuery` method from the embedding service, with retry logic and error handling removed for clarity:
+
+```ts title="server/adapters/embedding-service.ts"
+function embedQuery(query: string) {
+  return;
+  model.embed(query).pipe(Effect.map((response) => response.vector));
+}
+```
+
+`model.embed(query)` sends the question string to Opets back a single vector. This is the same modelinstance used for embedding document chunks during ingestion (the `embedMany` call from the previous chapter). That is not a
+coincidence. It is a requirement.
+
+The question vector and the chunk vectors must comethe same number of dimensions. If they do not match,the numbers live in different mathematical spaces and cannot be meaningfully compared. Embedding chunks with
+`text-embedding-3-small` at one dimension count and tith a different model or a different dimension countwould produce vectors that have nothing to do with each other. The similarity scores would be meaningless.
+
+In our application, both calls go through the same model object, which is configured once with the model name and dimensions from
+the embedding config. This guarantees consistency.
+
+## Searching the index for relevant chunks
+
+After embedding the question, we have a query vectorepresents the question's meaning. The next step isto send that vector to Vectorize and ask: "which stored vectors are closest to this one?"
+
+This happens in the `retrieveChunks` function inside the vector store service. Here is the core of that function with retry logic and error handling removed for clarity:
+
+```ts title="server/adapters/vector-store-service.ts"
+function retrieveChunks(
+  docId: string,
+  queryVector: ReadonlyArray<number>,
+  topK: number = 4,
+) {
+  return index.query([...queryVector], {
+    topK,
+    returnMetadata: "all",
+    filter: { docId },
+  });
+}
+```
+
+`index.query()` is the search method on the Vectorize index. Its first argument is the query vector. Its second argument is an
+options object that controls how the search behavestion.
+
+### `topK`
+
+This is how many results you want back. The databasmilarity between your query vector and everycandidate vector, ranks them from most similar to least similar, and returns the top `topK` matches. We default to 4, meaning we ask
+for the four chunks whose meaning is closest to the
+
+Why 4 and not 20 or 100? Because more context is nounk we retrieve gets included in the prompt sent tothe language model. More chunks means a longer prompt, which costs more tokens and gives the model more text to read through. If
+some of those chunks are only loosely related to thlly hurt the answer by diluting the relevantinformation with noise. Four chunks is enough to cover the key points for most questions without introducing that problem.
+
+### `returnMetadata`
+
+This tells Vectorize what metadata to include in the results. Setting it to "all" means every metadata field we stored on the
+vector (`docId`, `page`, and `text`) comes back alongsideneed `text` so we can send the chunk's content to thelanguage model, and we need `page` so we can tell the user which pages the answer came from.
+
+### `filter`
+
+This is the metadata filter. `{ docId }` tells Vectorize: "only consider vectors whose `docId` metadata field matches this value."
+Without this filter, the search would compare the qor in the entire index, across all documents from all users. The filter narrows the candidates to just the vectors belonging to the specific document the user is asking about.
+
+This is why we created a metadata index on the `docId` field in the previous chapter. Without that metadata index, Vectorize would not be able to filter on this field.
+
+## What the results look like
+
+Vectorize returns the matching vectors ranked by siat a typical result looks like for the question "What are the safety guidelines?" asked against a document about industrial operations:
+
+```ts
+{
+matches: [
+{
+id: "abc123-7",
+score: 0.82,
+metadata: {
+docId: "abc123",
+page: 4,
+text: "All safety valves should be inspected quarterly.
+Emergency shutoff procedures must be
+3 meters of each station..."
+}
+},
+{
+id: "abc123-12",
+score: 0.71,
+metadata: {
+docId: "abc123",
+page: 7,
+text: "Operators must complete the safety c
+program before handling any pressurized equipment.
+Re-certification is required every 1
+}
+},
+{
+id: "abc123-3",
+score: 0.58,
+metadata: {
+docId: "abc123",
+page: 2,
+text: "This document establishes the minimum safety
+standards for all facility operation
+by the 2024 regulatory update..."
+}
+},
+{
+id: "abc123-19",
+score: 0.23,
+metadata: {
+docId: "abc123",
+page: 11,
+text: "The quarterly budget review meeting
+for the third Friday of each quarter. Department
+heads should submit their reports by
+}
+}
+]
+}
+```
+
+Each match has three fields:
+
+- `id`: The vector's ID in the index. This is the samt during ingestion (`${docId}-${chunkIndex}`).
+- `score`: The cosine similarity between the query vector and this chunk's vector. Higher means more similar. In this example, the
+  first chunk (about safety valve inspections) scored "What are the safety guidelines?", while the lastchunk (about budget meetings) scored only 0.23.
+- `metadata`: The metadata we attached to the vector ument ID, the page number, and the original chunktext.
+
+Notice the fourth match. It scored 0.23 and is about quarterly budget meetings. That has nothing to do with safety guidelines. The
+vector database returned it because we asked for 4 e 4 closest vectors it could find, even if one ofthem is not very close at all. This is where filtering comes in.
+
+## Mapping and filtering the results
+
+After getting the raw results from Vectorize, we transform each match into a simpler shape and discard anything that scored too
+low:
+
+```ts title="server/adapters/vector-store-service.ts"
+const MIN_SIMILARITY_SCORE = 0.3;
+```
+
+```ts title="server/adapters/vector-store-service.ts"
+results.matches
+.map((match) => ({
+text: String(match.metadata?.text ?? ""),
+page: Number(match.metadata?.page ?? 0),
+score: match.score,
+}))
+.filter((chunk) => chunk.score >= MIN*SIMILARITY*
+```
+
+The `.map()` extracts the three fields we need going hat we will send to the language model), the pagenumber (what we will show the user as a source reference), and the score (used only for the filter). Everything else from the raw
+Vectorize result, like the vector ID and the `docId` se it is not needed after this point.
+
+The `.filter()` then removes any chunk whose similarithe example above, the fourth chunk (score 0.23,about budget meetings) would be discarded. Only the first three chunks would make it through to the language model.
+
+The result is an array of `RetrievedChunk` objects:
+
+```ts title="server/adapters/vector-store-service.ts"
+export interface RetrievedChunk {
+  readonly text: string;
+  readonly page: number;
+  readonly score: number;
+}
+```
+
+## Choosing the score threshold
+
+The threshold of 0.3 is deliberately low. A threshose than one that is too low. If the most relevantchunk in the document scores 0.35 against the user's question and the threshold is set to 0.5, that chunk gets thrown away. Thesystem would then tell the user the document does nhough it plainly does. Setting the bar at 0.3 letsgenuinely relevant chunks through while still catching the ones that are clearly off-topic, like the budget meeting chunk at 0.
+The right number depends on your data. Longer, well-written documents tend to produce higher similarity scores because the embedding model has more context to work with in eaavy, or highly technical documents may produce lowerscores even for relevant matches, because the specialized vocabulary does not overlap much with how a user would naturally phraa question. If you find that your system is missingin the document, try lowering the threshold. If it is returning too much irrelevant context, raise it. 0.3 is a safe starting point for general-purpose documents.  
+## Approximate scoring vs. high-precision scoring
+
+When Vectorize compares your query vector against the stored vectors, it can calculate the similarity scores in two ways.  
+Approximate scoring is the default. Vectorize uses optimized internal data structures to quickly narrow down the candidates andestimate their similarity scores without examining sion. The scores it returns are approximations of the true cosine similarity. They are close to the exact values, but not identical. The benefit is speed, which matters when your index contains thousands or millions of vectors.
+High-precision scoring uses the original, full vections. This produces exact similarity scores and canimprove the accuracy of which results rank highest. You enable it by setting `returnValues: true` in the query options. This tellVectorize to return the full stored vectors alongsi those vectors for computing exact match scores.Because it processes more data, high-precision scoring increases query latency.  
+In our application, we do not set `returnValues: true`:
+
+```ts title="server/adapters/vector-store-service.ts"
+index.query([...queryVector], {
+  topK,
+  returnMetadata: "all",
+  filter: { docId },
+})
+```
+
+This means we use approximate scoring. For our use case, this is the right choice. We are searching within a single document (thanks to the `docId` metadata filter), which typica hundred vectors. At that scale, the approximatescores are very close to the exact scores, and the difference in which results rank highest is negligible. The speed advantage approximate scoring, even if modest at this scale, is no meaningful precision to gain.
+If you were building a system that searched across eded to guarantee that the top results are truly thebest matches (for example, a legal discovery tool where missing a relevant document has serious consequences), high-precision scoring would be worth the extra latency.
+## Putting it all together
+
+Here is the complete picture of what happens when a 1. The question text is sent to OpenAI's text-embede same dimensions used during ingestion. 2. The model returns a single vector representing the question's meaning. 3. That vector is sent to the Vectorize index alongr the user's specific document and a request for thetop 4 matches. 4. Vectorize narrows the search to vectors belongines the approximate cosine similarity between thequery vector and each candidate, and returns the 4 closest matches with their metadata. 5. Any match with a similarity score below 0.3 is d 6. The surviving chunks, along with their text and page numbers, are passed to the language model as context for generating an answer.
+
+The next chapter will cover that final step: how th user's question are combined into a prompt, and howthe language model uses that context to generate a grounded answer.

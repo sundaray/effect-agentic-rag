@@ -1,0 +1,200 @@
+---
+title: Turning Text into Vectors
+order: 3
+status: paid
+wip: false
+---
+
+After splitting a document into chunks, each chunk is still just a string of characters. A string is useful for a human to read, but it does not help a computer understand what the text _means_. If a user later asks "What are the safety guidelines?", we need a way to find chunks whose meaning is close to that question, even if they use completely different words like "precautions" or "risk procedures". Searching for the exact words from the question inside each chunk (a technique called keyword matching) would miss those chunks entirely, because the relevant text simply does not contain the words "safety" or "guidelines".
+
+To solve this, we convert each chunk of text into a list of numbers that represents its meaning. This list of numbers is called an **embedding** (also called a **vector**), and the process of producing it is called **embedding the text**. The embedding is produced by an embedding model, a specialized neural network trained on vast amounts of text. Through that training, the model has learned how words relate to each other in context, and it can compress that understanding into a fixed-length sequence of floating-point numbers.
+
+## What does an embedding look like?
+
+Here is a real example. I embedded three words using OpenAI's `text-embedding-3-small` model with 1536 dimensions. Here are the first five numbers from each vector (the full vectors have 1536 numbers each, but five is enough to see the pattern):
+
+| Word       | Embedding (first 5 of 1536 values)           |
+| ---------- | -------------------------------------------- |
+| `revenue`  | `[0.009, 0.001, 0.029, -0.031, -0.004, ...]` |
+| `income`   | `[0.028, 0.003, 0.046, 0.033, 0.039, ...]`   |
+| `umbrella` | `[0.013, -0.023, 0.025, 0.020, -0.025, ...]` |
+
+A few things to notice:
+
+- Each embedding is the same length. The model always produces exactly 1536 numbers, regardless of whether the input is a single word or a full paragraph.
+- The individual numbers have no human-readable meaning on their own. `0.028` does not mean "money" or "salary". What matters is the _pattern_ of numbers as a whole.
+- Even from just these first five numbers, you can see that `"revenue"` and `"income"` follow a more similar pattern than either does with `"umbrella"`. This pattern holds across all 1536 dimensions.
+
+This last point is the key property: **texts with similar meanings produce embeddings that are numerically close to each other**. Texts with unrelated meanings produce embeddings that are far apart.
+
+So the phrase "the server crashed at midnight" and the phrase "the system went down overnight" would have very similar embeddings, even though they share no meaningful words in common. The model learned from its training data that these phrases describe the same kind of event, and it reflects that in the numbers it outputs.
+
+## How do we measure "close"?
+
+If an embedding is a list of numbers, you can think of it as a point in space. A list of two numbers is a point on a flat surface (2D). A list of three numbers is a point in the kind of space you live in (3D). A list of 512 numbers is a point in 512-dimensional space. We cannot visualize that, but the math works the same way.
+
+The standard way to measure how close two embeddings are is called **cosine similarity**. It measures the angle between two vectors rather than the raw distance between them. The result is a number between -1 and 1:
+
+- **1** means the two vectors point in the exact same direction (the texts are very similar in meaning).
+- **0** means the vectors are perpendicular (the texts are unrelated).
+- **-1** means the vectors point in opposite directions (the texts are maximally dissimilar).
+
+Using our three words from earlier, here are the actual cosine similarity scores computed from the full 1536-dimension vectors:
+
+| Pair                     | Cosine similarity |
+| ------------------------ | ----------------- |
+| `revenue` vs. `income`   | **0.54**          |
+| `income` vs. `umbrella`  | 0.29              |
+| `revenue` vs. `umbrella` | 0.19              |
+
+`"revenue"` and `"income"` score the highest because they mean nearly the same thing. `"umbrella"` scores low against both because it has nothing to do with money. Notice that the scores are not close to 1.0 even for the similar pair. That is normal for single words. Longer texts (like full sentences or paragraphs) that express the same idea tend to score higher because they give the model more context to work with.
+
+Why use the angle instead of the straight-line distance? Because the angle is not affected by how large or small the numbers in a vector are, only by the direction the vector points in. Two texts can have embeddings whose numbers are overall larger or smaller (because one text is longer, for instance), but as long as those embeddings point in a similar direction in that high-dimensional space, they are considered similar. This makes cosine similarity a reliable measure regardless of text length.
+
+In our RAG application, cosine similarity is how we will find relevant chunks when a user asks a question. We embed the question, then compare its vector against every stored chunk vector. The chunks with the highest cosine similarity scores are the ones whose meaning is closest to the question, and those are the chunks we feed to the language model as context.
+
+## What are dimensions?
+
+The **dimensions** of an embedding is simply the count of numbers in the list. If the model returns a list of 512 floating-point numbers for a piece of text, that embedding has 512 dimensions.
+
+You can think of each dimension as one axis along which the model can express a nuance of meaning. With more dimensions, the model has more axes to work with, so it can draw finer distinctions between texts. With fewer dimensions, it has to compress meaning into a smaller space, so some subtle differences may get lost.
+
+Here is the tradeoff:
+
+| More dimensions (e.g. 1536)            | Fewer dimensions (e.g. 512)  |
+| -------------------------------------- | ---------------------------- |
+| Captures finer shades of meaning       | Slightly less precise        |
+| Uses more storage per vector           | Uses less storage per vector |
+| Slower to compare against many vectors | Faster to compare            |
+
+The embedding model we use (`text-embedding-3-small`) produces 1536 dimensions by default. But we configure it to produce 512 instead. OpenAI's third-generation embedding models support this: you can ask for fewer dimensions and the model will shorten the vector without losing its core meaning. We make this tradeoff because 512 dimensions is accurate enough for our use case and uses roughly a third of the storage.
+
+## The embedding config
+
+These two decisions (which model to use and how many dimensions to request) are defined in a config file:
+
+```ts title="server/embedding-config.ts"
+export const EMBEDDING_MODEL = "text-embedding-3-small";
+
+export const EMBEDDING_DIMENSIONS = 512;
+```
+
+`text-embedding-3-small` is OpenAI's compact embedding model. It is inexpensive, fast, and scores well on standard tests that measure how accurately a model can find relevant text. The `3` in the name indicates it is a third-generation model, which is the generation that supports the `dimensions` parameter.
+
+These two values must stay consistent everywhere. The vectors you store when ingesting a document and the vector you generate for a user's question must come from the same model with the same number of dimensions. If they do not match, the numbers are not comparable, and the similarity search will return nonsense. You cannot mix vectors from different models or different dimension settings.
+
+## The embedding service
+
+With the config in place, let's look at the code that actually calls the embedding model. The relevant file is `embedding-service.ts`. We will walk through the parts that are related to generating embeddings and skip the retry logic, timeouts, and error handling, as those are not RAG concepts.
+
+### What goes in, what comes out
+
+```ts title="server/adapters/embedding-service.ts"
+export interface TextChunk {
+  readonly text: string;
+  readonly page: number;
+}
+
+export interface EmbeddedChunk {
+  readonly embedding: ReadonlyArray<number>;
+  readonly text: string;
+  readonly page: number;
+}
+```
+
+A `TextChunk` is what comes out of the chunking step (from the previous chapter). It has a `text` field (the chunk's content) and a `page` field (which page of the PDF it came from).
+
+An `EmbeddedChunk` is the same thing with one field added: `embedding`, which is an array of numbers (the vector). This is the output of the embedding step. After this step, each chunk carries its original text, its page number, and a numerical representation of its meaning.
+
+### Embedding document chunks
+
+Here is the core of what happens when we embed document chunks (with the retry logic and error handling removed for clarity):
+
+```ts title="server/adapters/embedding-service.ts"
+function embedBatch(batch: ReadonlyArray<TextChunk>) {
+  return model.embedMany(batch.map((chunk) => chunk.text)).pipe(
+    Effect.map((response) =>
+      batch.map((chunk, index) => ({
+        embedding: response.embeddings[index].vector,
+        text: chunk.text,
+        page: chunk.page,
+      })),
+    ),
+  );
+}
+```
+
+Let's break this down:
+
+**Extracting the texts:**
+
+```ts
+batch.map((chunk) => chunk.text);
+```
+
+This takes the batch of chunks and produces a plain array of strings. The embedding model only needs the text. It does not need the page numbers or any other metadata.
+
+**Calling the model:**
+
+```ts
+model.embedMany(...)
+```
+
+`embedMany` is the method that sends an array of strings to OpenAI's embedding API and gets back an array of vectors, one per string, in the same order. So if you send 50 strings, you get back 50 vectors.
+
+**Pairing vectors back with their chunks:**
+
+```ts
+batch.map((chunk, index) => ({
+  embedding: response.embeddings[index].vector,
+  text: chunk.text,
+  page: chunk.page,
+}));
+```
+
+The model returns vectors in the exact same order as the input strings. So `response.embeddings[0]` is the vector for the first chunk, `response.embeddings[1]` is for the second, and so on. We use that index to pair each vector with its original chunk, preserving the text and page number alongside the new embedding.
+
+### Why batch?
+
+A typical PDF might produce hundreds of chunks after splitting. Sending all of them to OpenAI in a single API request would create a very large payload. OpenAI's API has limits on how much data you can send in one request. To stay within those limits, we split the chunks into batches of 100:
+
+```ts title="server/adapters/embedding-service.ts"
+const EMBEDDING_BATCH_SIZE = 100;
+
+function embedChunks(chunks: ReadonlyArray<TextChunk>) {
+  const batches = Arr.chunksOf(chunks, EMBEDDING_BATCH_SIZE);
+  // process each batch...
+}
+```
+
+If you have 350 chunks, this produces four batches: three batches of 100 and one batch of 50. Each batch becomes one API request to OpenAI. The results from all batches are then flattened into a single array of `EmbeddedChunk` objects.
+
+### Embedding a user's question
+
+When a user asks a question, we need to embed that question into a vector using the same model and the same settings:
+
+```ts title="server/adapters/embedding-service.ts"
+function embedQuery(query: string) {
+  return model.embed(query).pipe(Effect.map((response) => response.vector));
+}
+```
+
+This is the other side of the process. `embed` works the same as `embedMany`, but takes a single string instead of an array and returns a single vector.
+
+## Putting it all together
+
+Here is the complete picture of what happens during ingestion after the text is split into chunks:
+
+1. The array of chunks is split into batches of 100.
+2. For each batch, the chunk texts are sent to OpenAI's `text-embedding-3-small` model.
+3. OpenAI returns one vector of 512 floating-point numbers for each text.
+4. Each vector is paired back with its original chunk text and page number, producing an `EmbeddedChunk`.
+5. All batches are flattened into a single array of embedded chunks.
+
+And later, when a user asks a question:
+
+1. The question text is sent to the same model with the same settings.
+2. OpenAI returns one vector of 512 numbers.
+3. That question vector is compared (using cosine similarity) against every stored chunk vector to find the most relevant chunks.
+
+The next chapter will cover where these vectors go after they are generated: storing them in a vector database and searching through them.
