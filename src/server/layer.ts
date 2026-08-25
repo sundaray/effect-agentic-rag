@@ -13,6 +13,7 @@ import { chunkingServiceLive } from "./adapters/chunking-service";
 import { queueServiceLive } from "./adapters/queue-service";
 import { storageServiceLive } from "./adapters/storage-service";
 import { vectorStoreServiceLive } from "./adapters/vector-store-service";
+import { retrievalServiceLive } from "./retrieval/service";
 import { ragApi } from "./api";
 import { chatGroupLayer } from "./chat/endpoint-handlers";
 import { chatServiceLive } from "./chat/service";
@@ -49,7 +50,7 @@ const embeddingModelLive = OpenAiEmbeddingModel.layer({
 export function servicesLayer() {
   const env = workerEnv();
 
-  return Layer.mergeAll(
+  const adapterServices = Layer.mergeAll(
     documentRepoLayer(env.DB),
     storageServiceLive(env.PAGE_TEXT),
     queueServiceLive(env.INGEST_QUEUE),
@@ -57,7 +58,10 @@ export function servicesLayer() {
     embeddingServiceLive.pipe(Layer.provide(embeddingModelLive)),
     chunkingServiceLive,
     chatCompletionServiceLive.pipe(Layer.provide(languageModelLive)),
-  ).pipe(
+  );
+
+  return retrievalServiceLive.pipe(
+    Layer.provideMerge(adapterServices),
     Layer.provide(
       ConfigProvider.layer(
         ConfigProvider.fromEnv({
