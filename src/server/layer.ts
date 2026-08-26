@@ -7,7 +7,6 @@ import {
   OpenAiLanguageModel,
 } from "@effect/ai-openai";
 
-import { chatCompletionServiceLive } from "./adapters/chat-completion-service";
 import { embeddingServiceLive } from "./adapters/embedding-service";
 import { chunkingServiceLive } from "./adapters/chunking-service";
 import { queueServiceLive } from "./adapters/queue-service";
@@ -49,7 +48,7 @@ export function servicesLayer() {
     vectorStoreServiceLive(env.VECTOR_INDEX),
     embeddingServiceLive.pipe(Layer.provide(embeddingModelLive)),
     chunkingServiceLive,
-    chatCompletionServiceLive.pipe(Layer.provideMerge(languageModelLive)),
+    languageModelLive,
   );
 
   return retrievalServiceLive.pipe(

@@ -1,7 +1,6 @@
-import { Context, Effect, Layer, Match, Stream } from "effect";
-import { LanguageModel, type AiError } from "effect/unstable/ai";
+import { Context, Effect, Layer, Match, Result, Stream } from "effect";
+import { LanguageModel, Prompt, type AiError } from "effect/unstable/ai";
 
-import { ChatCompletionService } from "@/server/adapters/chat-completion-service";
 import { DocumentRepo } from "@/server/document/repo";
 import type { DocumentStatusValue } from "@/server/document/schemas";
 import {
@@ -11,9 +10,9 @@ import {
   DocumentIndexingFailedError,
   DocumentNotReadyError,
 } from "@/server/chat/errors";
-import { groundedPrompt, noContextAnswer } from "@/server/chat/prompt";
+import { documentPrompt, noContextAnswer } from "@/server/chat/prompt";
 import type { Answer, AskQuestionPayload } from "@/server/chat/schemas";
-import { runRetrievalTurn } from "@/server/chat/retrieval-turn";
+import { runAnswerTurn, runRetrievalTurn } from "@/server/chat/retrieval-turn";
 import { RetrievalService } from "@/server/retrieval/service";
 import type { SearchDocumentError } from "@/server/chat/tools/search-document";
 
@@ -71,7 +70,6 @@ export const chatServiceLive = Layer.effect(
     const documents = yield* DocumentRepo;
     const languageModel = yield* LanguageModel.LanguageModel;
     const retrieval = yield* RetrievalService;
-    const chatCompletion = yield* ChatCompletionService;
 
     function requireReadyDocument(docId: string) {
       return documents.findStatus(docId).pipe(
@@ -90,9 +88,11 @@ export const chatServiceLive = Layer.effect(
       return Effect.gen(function* () {
         yield* requireReadyDocument(payload.docId);
 
+        const prompt = documentPrompt(payload.question);
+
         const retrievalTurn = yield* runRetrievalTurn(
           payload.docId,
-          payload.question,
+          prompt,
         ).pipe(
           Effect.provideService(LanguageModel.LanguageModel, languageModel),
           Effect.provideService(RetrievalService, retrieval),
@@ -156,12 +156,21 @@ export const chatServiceLive = Layer.effect(
           );
         }
 
-        const answer = chatCompletion
-          .streamAnswer(groundedPrompt(chunks, payload.question))
-          .pipe(
-            Stream.map((text): Answer => ({ type: "token", text })),
-            Stream.mapError(answerFailure),
-          );
+        const answerPrompt = Prompt.concat(
+          prompt,
+          Prompt.fromResponseParts(retrievalTurn.content),
+        );
+
+        const answer = runAnswerTurn(answerPrompt).pipe(
+          Stream.filterMap((part) =>
+            part.type === "text-delta"
+              ? Result.succeed(part.delta)
+              : Result.fail(part),
+          ),
+          Stream.map((text): Answer => ({ type: "token", text })),
+          Stream.mapError(answerFailure),
+          Stream.provideService(LanguageModel.LanguageModel, languageModel),
+        );
 
         return answer.pipe(Stream.concat(Stream.make(sources)));
       });
