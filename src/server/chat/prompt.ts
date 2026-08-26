@@ -19,6 +19,3 @@ export function documentPrompt(question: string) {
     },
   ]);
 }
-
-export const noContextAnswer =
-  "I could not find anything about that in this document.";

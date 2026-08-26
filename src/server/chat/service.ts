@@ -1,5 +1,5 @@
-import { Context, Effect, Layer, Match, Result, Stream } from "effect";
-import { LanguageModel, Prompt, type AiError } from "effect/unstable/ai";
+import { Context, Effect, Layer, Match, Ref, Result, Stream } from "effect";
+import { LanguageModel, type AiError } from "effect/unstable/ai";
 
 import { DocumentRepo } from "@/server/document/repo";
 import type { DocumentStatusValue } from "@/server/document/schemas";
@@ -10,9 +10,9 @@ import {
   DocumentIndexingFailedError,
   DocumentNotReadyError,
 } from "@/server/chat/errors";
-import { documentPrompt, noContextAnswer } from "@/server/chat/prompt";
+import { runAgentLoop } from "@/server/chat/agent-loop";
+import { documentPrompt } from "@/server/chat/prompt";
 import type { Answer, AskQuestionPayload } from "@/server/chat/schemas";
-import { runAnswerTurn, runRetrievalTurn } from "@/server/chat/retrieval-turn";
 import { RetrievalService } from "@/server/retrieval/service";
 import type { SearchDocumentError } from "@/server/chat/tools/search-document";
 
@@ -22,7 +22,7 @@ function answerFailure(error: AiError.AiError) {
     : new ChatUnavailableError({});
 }
 
-function retrievalTurnFailure(error: AiError.AiError | SearchDocumentError) {
+function agentFailure(error: AiError.AiError | SearchDocumentError) {
   return error._tag === "SearchDocumentError"
     ? error.rateLimited
       ? new ChatRateLimitedError({})
@@ -78,8 +78,12 @@ export const chatServiceLive = Layer.effect(
           if (status === null) {
             return Effect.fail(new ChatDocumentNotFoundError({ docId }));
           }
+
           const problem = documentProblem(docId)(status.status);
-          return problem === undefined ? Effect.void : Effect.fail(problem);
+
+          return problem === undefined
+            ? Effect.void
+            : Effect.fail(problem);
         }),
       );
     }
@@ -89,90 +93,68 @@ export const chatServiceLive = Layer.effect(
         yield* requireReadyDocument(payload.docId);
 
         const prompt = documentPrompt(payload.question);
+        const pages = yield* Ref.make<ReadonlyArray<number>>([]);
 
-        const retrievalTurn = yield* runRetrievalTurn(
-          payload.docId,
-          prompt,
-        ).pipe(
-          Effect.provideService(LanguageModel.LanguageModel, languageModel),
-          Effect.provideService(RetrievalService, retrieval),
-          Effect.mapError(retrievalTurnFailure),
-        );
-
-        if (retrievalTurn.toolResults.length === 0) {
-          return yield* Effect.fail(new ChatUnavailableError({}));
-        }
-
-        const failedToolResult = retrievalTurn.toolResults.find(
-          (toolResult) => toolResult.isFailure,
-        );
-
-        if (failedToolResult !== undefined) {
-          return yield* Effect.fail(new ChatUnavailableError({}));
-        }
-
-        const chunks = retrievalTurn.toolResults.flatMap((toolResult) =>
-          toolResult.isFailure ? [] : [...toolResult.result],
-        );
-
-        if (import.meta.env.DEV) {
-          yield* Effect.forEach(
-            retrievalTurn.toolCalls,
-            (toolCall) =>
-              Effect.logInfo("Model requested document search").pipe(
+        const answer = runAgentLoop(payload.docId, prompt).pipe(
+          Stream.tap((part) => {
+            if (part.type === "tool-call") {
+              return Effect.logInfo("Model requested document search").pipe(
                 Effect.annotateLogs({
                   method: "ChatService.askQuestion",
                   docId: payload.docId,
-                  toolCallId: toolCall.id,
-                  query: toolCall.params.query,
+                  toolCallId: part.id,
+                  query: part.params.query,
                 }),
-              ),
-            { discard: true },
-          );
+              );
+            }
 
-          yield* Effect.logInfo("Document search completed").pipe(
-            Effect.annotateLogs({
-              method: "ChatService.askQuestion",
-              docId: payload.docId,
-              chunkCount: chunks.length,
-            }),
-          );
-        }
+            if (part.type === "tool-result" && !part.isFailure) {
+              return Effect.logInfo("Document search completed").pipe(
+                Effect.annotateLogs({
+                  method: "ChatService.askQuestion",
+                  docId: payload.docId,
+                  chunkCount: part.result.length,
+                }),
+              );
+            }
 
-        const sources: Answer = {
-          type: "sources",
-          pages: [...new Set(chunks.map((chunk) => chunk.page))].sort(
-            (firstPage, secondPage) => firstPage - secondPage,
+            return Effect.void;
+          }),
+          Stream.tap((part) =>
+            part.type === "tool-result" && !part.isFailure
+              ? Ref.update(pages, (currentPages) => [
+                  ...currentPages,
+                  ...part.result.map((chunk) => chunk.page),
+                ])
+              : Effect.void,
           ),
-        };
-
-        if (chunks.length === 0) {
-          return Stream.make(
-            {
-              type: "token",
-              text: noContextAnswer,
-            } satisfies Answer,
-            sources,
-          );
-        }
-
-        const answerPrompt = Prompt.concat(
-          prompt,
-          Prompt.fromResponseParts(retrievalTurn.content),
-        );
-
-        const answer = runAnswerTurn(answerPrompt).pipe(
           Stream.filterMap((part) =>
             part.type === "text-delta"
               ? Result.succeed(part.delta)
               : Result.fail(part),
           ),
           Stream.map((text): Answer => ({ type: "token", text })),
-          Stream.mapError(answerFailure),
+          Stream.mapError(agentFailure),
           Stream.provideService(LanguageModel.LanguageModel, languageModel),
+          Stream.provideService(RetrievalService, retrieval),
         );
 
-        return answer.pipe(Stream.concat(Stream.make(sources)));
+        return answer.pipe(
+          Stream.concat(
+            Stream.fromEffect(
+              Ref.get(pages).pipe(
+                Effect.map(
+                  (pageNumbers): Answer => ({
+                    type: "sources",
+                    pages: [...new Set(pageNumbers)].sort(
+                      (firstPage, secondPage) => firstPage - secondPage,
+                    ),
+                  }),
+                ),
+              ),
+            ),
+          ),
+        );
       });
     }
 
