@@ -1,6 +1,6 @@
 import { LanguageModel } from "effect/unstable/ai";
 
-import { makeSearchDocumentToolkit } from "./tools/search-document";
+import { makeSearchDocumentToolkit } from "@/server/chat/tools/search-document";
 
 export function runRetrievalTurn(docId: string, question: string) {
   return LanguageModel.generateText({

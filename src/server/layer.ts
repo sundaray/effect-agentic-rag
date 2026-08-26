@@ -23,19 +23,12 @@ import { documentServiceLive } from "./document/service";
 import { EMBEDDING_DIMENSIONS, EMBEDDING_MODEL } from "./embedding-config";
 import { workerEnv } from "./env";
 
-// A dated snapshot rather than a floating alias, so the model cannot change
-// under a lesson. Reasoning effort defaults to none on this model, which is
-// what grounded extraction wants.
 const CHAT_MODEL = "gpt-5.4-mini-2026-03-17";
 
-// One client for both models: one API key, one HTTP client, one place where a
-// base URL or a header would be set.
 const openAiClientLive = OpenAiClient.layerConfig({
   apiKey: Config.redacted("OPENAI_API_KEY"),
 }).pipe(Layer.provide(FetchHttpClient.layer));
 
-// The Responses API retains request and response data by default. These are
-// documents a reader uploaded, so it is turned off rather than inherited.
 const languageModelLive = OpenAiLanguageModel.layer({
   model: CHAT_MODEL,
   config: { store: false },
@@ -46,7 +39,6 @@ const embeddingModelLive = OpenAiEmbeddingModel.layer({
   config: { dimensions: EMBEDDING_DIMENSIONS, encoding_format: "float" },
 }).pipe(Layer.provide(openAiClientLive));
 
-// Every adapter built from the Worker bindings
 export function servicesLayer() {
   const env = workerEnv();
 
@@ -57,7 +49,7 @@ export function servicesLayer() {
     vectorStoreServiceLive(env.VECTOR_INDEX),
     embeddingServiceLive.pipe(Layer.provide(embeddingModelLive)),
     chunkingServiceLive,
-    chatCompletionServiceLive.pipe(Layer.provide(languageModelLive)),
+    chatCompletionServiceLive.pipe(Layer.provideMerge(languageModelLive)),
   );
 
   return retrievalServiceLive.pipe(
