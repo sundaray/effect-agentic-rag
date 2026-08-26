@@ -16,6 +16,7 @@ import { retrievalServiceLive } from "./retrieval/service";
 import { ragApi } from "./api";
 import { chatGroupLayer } from "./chat/endpoint-handlers";
 import { chatServiceLive } from "./chat/service";
+import { conversationRepoLayer } from "./chat/conversation-repo";
 import { documentsGroupLayer } from "./document/endpoint-handlers";
 import { documentRepoLayer } from "./document/repo";
 import { documentServiceLive } from "./document/service";
@@ -43,6 +44,7 @@ export function servicesLayer() {
 
   const adapterServices = Layer.mergeAll(
     documentRepoLayer(env.DB),
+    conversationRepoLayer(env.DB),
     storageServiceLive(env.PAGE_TEXT),
     queueServiceLive(env.INGEST_QUEUE),
     vectorStoreServiceLive(env.VECTOR_INDEX),

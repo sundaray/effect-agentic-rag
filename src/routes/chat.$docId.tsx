@@ -48,6 +48,20 @@ type Turn = {
 
 function ChatPage() {
   const { docId } = Route.useParams();
+  const [conversationId] = useState(() => {
+    const key = `conversation:${docId}`;
+
+    if (typeof window === "undefined") {
+      return crypto.randomUUID();
+    }
+
+    const existing = window.localStorage.getItem(key);
+    if (existing !== null) return existing;
+
+    const created = crypto.randomUUID();
+    window.localStorage.setItem(key, created);
+    return created;
+  });
   const statusResult = useAtomValue(documentStatusAtom(docId));
 
   const [turns, setTurns] = useState<ReadonlyArray<Turn>>([]);
@@ -155,7 +169,7 @@ function ChatPage() {
     // Start the answer, put the question on screen, then move the spare id on
     // for the question after this one. Writing first is what makes the turn
     // arrive already running rather than blank.
-    startNextAnswer({ docId, question: trimmed });
+    startNextAnswer({ conversationId, docId, question: trimmed });
     setTurns((current) => [
       ...withoutUnanswered(current),
       { id: nextTurnId, question: trimmed },

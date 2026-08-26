@@ -9,6 +9,7 @@ const MAX_QUESTION_LENGTH = 1000;
 
 // POST /api/chat - JSON body
 export const askQuestionPayloadSchema = Schema.Struct({
+  conversationId: Schema.String,
   docId: Schema.String,
   // Trimmed before it is measured, so a question made of spaces is empty
   // rather than forty characters long.

@@ -15,6 +15,7 @@ import { documentPrompt } from "@/server/chat/prompt";
 import type { Answer, AskQuestionPayload } from "@/server/chat/schemas";
 import { RetrievalService } from "@/server/retrieval/service";
 import type { SearchDocumentError } from "@/server/chat/tools/search-document";
+import { ConversationRepo } from "@/server/chat/conversation-repo";
 
 function answerFailure(error: AiError.AiError) {
   return error.reason._tag === "RateLimitError"
@@ -70,6 +71,7 @@ export const chatServiceLive = Layer.effect(
     const documents = yield* DocumentRepo;
     const languageModel = yield* LanguageModel.LanguageModel;
     const retrieval = yield* RetrievalService;
+    const conversations = yield* ConversationRepo;
 
     function requireReadyDocument(docId: string) {
       return documents.findStatus(docId).pipe(
@@ -92,11 +94,28 @@ export const chatServiceLive = Layer.effect(
       return Effect.gen(function* () {
         yield* requireReadyDocument(payload.docId);
 
-        const prompt = documentPrompt(payload.question);
+        yield* conversations
+          .ensureConversation(payload.conversationId, payload.docId)
+          .pipe(Effect.mapError(() => new ChatUnavailableError({})));
+
+        const history = yield* conversations
+          .listMessages(payload.conversationId, 20)
+          .pipe(Effect.mapError(() => new ChatUnavailableError({})));
+
+        yield* conversations
+          .appendMessage(payload.conversationId, "user", payload.question)
+          .pipe(Effect.mapError(() => new ChatUnavailableError({})));
+
+        const prompt = documentPrompt(payload.question, history);
         const pages = yield* Ref.make<ReadonlyArray<number>>([]);
+        const answerText = yield* Ref.make("");
 
         const answer = runAgentLoop(payload.docId, prompt).pipe(
           Stream.tap((part) => {
+            if (part.type === "text-delta") {
+              return Ref.update(answerText, (current) => current + part.delta);
+            }
+
             if (part.type === "tool-call") {
               return Effect.logInfo("Model requested document search").pipe(
                 Effect.annotateLogs({
@@ -141,18 +160,24 @@ export const chatServiceLive = Layer.effect(
 
         return answer.pipe(
           Stream.concat(
-            Stream.fromEffect(
-              Ref.get(pages).pipe(
-                Effect.map(
-                  (pageNumbers): Answer => ({
-                    type: "sources",
-                    pages: [...new Set(pageNumbers)].sort(
-                      (firstPage, secondPage) => firstPage - secondPage,
-                    ),
-                  }),
+            Stream.fromEffect(Effect.gen(function* () {
+              const content = yield* Ref.get(answerText);
+              yield* conversations
+                .appendMessage(
+                  payload.conversationId,
+                  "assistant",
+                  content,
+                )
+                .pipe(Effect.mapError(() => new ChatUnavailableError({})));
+
+              const pageNumbers = yield* Ref.get(pages);
+              return {
+                type: "sources",
+                pages: [...new Set(pageNumbers)].sort(
+                  (firstPage, secondPage) => firstPage - secondPage,
                 ),
-              ),
-            ),
+              } satisfies Answer;
+            })),
           ),
         );
       });
