@@ -1,11 +1,11 @@
 import { Prompt } from "effect/unstable/ai";
-import type { ConversationMessage } from "@/server/chat/conversation-repo";
+import { ConversationMessage } from "@/server/chat/conversation-repo";
 
 const systemInstruction = `You answer questions about a single document.
 
 Before answering, use search_document to find passages relevant to the user's question.
 When search results are present, answer using only those passages. Do not use outside knowledge and do not guess.
-If the passages do not answer the question, say that the document does not cover it.
+If the search results do not answer the question, say that the document does not cover it.
 Write plain prose. Do not use Markdown.`;
 
 export function documentPrompt(
