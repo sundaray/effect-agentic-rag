@@ -6,10 +6,6 @@ import type { D1Database } from "@cloudflare/workers-types";
 import type { DocumentStatus, DocumentStatusValue } from "./schemas";
 import { documentsTable } from "./table";
 
-/* ============================================================
- * Errors (server-internal, never cross the wire)
- * ============================================================ */
-
 type DocumentRepoOperation =
   | "reservePendingUpload"
   | "claimForProcessing"
@@ -23,10 +19,6 @@ export class DocumentRepoError extends Data.TaggedError("DocumentRepoError")<{
   readonly docId: string;
   readonly cause: string;
 }> {}
-
-/* ============================================================
- * Domain values
- * ============================================================ */
 
 export interface ReservePendingUploadInput {
   readonly candidateDocId: string;
@@ -65,10 +57,6 @@ export type ProcessingClaim =
   | { readonly _tag: "Missing" }
   | { readonly _tag: "RetrySoon" };
 
-/* ============================================================
- * 1. DEFINITION
- * ============================================================ */
-
 export class DocumentRepo extends Context.Service<
   DocumentRepo,
   {
@@ -102,10 +90,6 @@ export class DocumentRepo extends Context.Service<
     ) => Effect.Effect<DocumentStatus | null, DocumentRepoError>;
   }
 >()("rag/DocumentRepo") {}
-
-/* ============================================================
- * 2. IMPLEMENTATION
- * ============================================================ */
 
 export function documentRepoLayer(d1Database: D1Database) {
   const db = drizzle(d1Database);

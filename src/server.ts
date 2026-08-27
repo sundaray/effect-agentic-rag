@@ -7,8 +7,6 @@ import { runIngestJob } from "./server/ingestion/consumer";
 import { servicesLayer } from "./server/layer";
 
 const server = createServerEntry({
-  // Annotated rather than left to contextual typing: ServerEntry's `fetch` is
-  // a conditional type, which not every TypeScript version resolves here.
   fetch(request: Request) {
     return handler.fetch(request);
   },

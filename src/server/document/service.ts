@@ -16,7 +16,6 @@ import type {
   IngestPayload,
 } from "./schemas";
 
-// The R2 key is derived from the durable document ID.
 export function pageTextKey(docId: string) {
   return `pages/${docId}.json`;
 }

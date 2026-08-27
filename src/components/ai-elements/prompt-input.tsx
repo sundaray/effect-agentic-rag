@@ -17,28 +17,6 @@ import {
 } from "@/components/ui/input-group";
 import { cn } from "@/lib/utils";
 
-/**
- * Adapted from AI Elements `prompt-input` (registry.ai-sdk.dev), cut down from
- * 1399 lines to the parts this app uses.
- *
- * Removed, and why:
- * - Attachments, paste-to-attach, and drag-and-drop. The PDF is uploaded and
- *   embedded on `/` before this page loads, so a file picker here would offer
- *   something the chat flow cannot do.
- * - Model picker, web search toggle, and speech input. One model, one key,
- *   no search tools.
- * - Action menu, tabs, command palette, hover cards, and the lifted-state
- *   provider. Nothing in the chat flow needs them.
- * - The `ai` package types. `ChatStatus` is replaced by `PromptInputStatus`
- *   below, because status here comes from an Effect Atom AsyncResult, not from
- *   the AI SDK.
- *
- * Kept: the auto-resizing textarea, Enter to send with Shift+Enter for a new
- * line, IME composition handling, form reset on submit, and the status-driven
- * submit icon.
- */
-
-/** Local stand-in for the AI SDK's `ChatStatus`. */
 export type PromptInputStatus = "ready" | "submitted" | "streaming" | "error";
 
 export type PromptInputMessage = {
@@ -68,9 +46,6 @@ export const PromptInput = ({
     const formData = new FormData(form);
     const text = (formData.get("message") as string) || "";
 
-    // Reset before handing off, so a slow submit cannot lose keystrokes typed
-    // while it runs. A caller that wants to keep the text on failure puts it
-    // back through the textarea's controlled value.
     form.reset();
 
     onSubmit({ text }, event);
@@ -100,9 +75,6 @@ export type PromptInputTextareaProps = ComponentProps<typeof InputGroupTextarea>
 
 export const PromptInputTextarea = ({
   className,
-  // Names nothing on purpose. The caller passes "Ask about <file>.pdf" once
-  // the document's name is known; until then "this PDF" would point at
-  // something the page never shows.
   placeholder = "Ask your question",
   ...props
 }: PromptInputTextareaProps) => {
@@ -112,8 +84,6 @@ export const PromptInputTextarea = ({
     if (event.key !== "Enter") {
       return;
     }
-    // Mid-composition Enter commits the candidate text in an IME. It is not a
-    // send.
     if (isComposing || event.nativeEvent.isComposing) {
       return;
     }
@@ -206,10 +176,6 @@ export const PromptInputSubmit = ({
   children,
   ...props
 }: PromptInputSubmitProps) => {
-  // An arrow reads as "send" to most people. The corner-return glyph upstream
-  // uses is really a keyboard hint. The error state keeps the arrow too,
-  // because the button's job after a failure is still to send: the message
-  // under the composer is what reports the failure.
   let icon = <ArrowUpIcon className="size-4" />;
   let label = "Send question";
 
@@ -217,8 +183,6 @@ export const PromptInputSubmit = ({
     icon = <Loader2Icon className="size-4 animate-spin" />;
     label = "Sending";
   } else if (status === "streaming") {
-    // Filled square inside the same circle, so stop reads as the same control
-    // rather than a new one appearing.
     icon = <SquareIcon className="size-3.5 fill-current" />;
     label = "Stop answering";
   }

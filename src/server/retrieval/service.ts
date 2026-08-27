@@ -10,9 +10,6 @@ import {
   VectorStoreService,
 } from "../adapters/vector-store-service";
 
-/* ============================================================
- * 1. DEFINITION
- * ============================================================ */
 export class RetrievalService extends Context.Service<
   RetrievalService,
   {
@@ -26,9 +23,6 @@ export class RetrievalService extends Context.Service<
   }
 >()("rag/RetrievalService") {}
 
-/* ============================================================
- * 2. IMPLEMENTATION
- * ============================================================ */
 export const retrievalServiceLive = Layer.effect(
   RetrievalService,
   Effect.gen(function* () {

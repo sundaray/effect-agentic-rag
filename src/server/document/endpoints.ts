@@ -14,7 +14,6 @@ import {
   ingestPayloadSchema,
 } from "./schemas";
 
-// POST /api/documents - accept a PDF, enqueue ingestion, reply 202 {docId}
 export const ingestDocumentEndpoint = HttpApiEndpoint.post(
   "ingestDocument",
   "/",
@@ -26,7 +25,6 @@ export const ingestDocumentEndpoint = HttpApiEndpoint.post(
   },
 );
 
-// GET /api/documents/:docId - job status for the polling UI
 export const documentStatusEndpoint = HttpApiEndpoint.get(
   "getDocumentStatus",
   "/:docId",
@@ -37,7 +35,6 @@ export const documentStatusEndpoint = HttpApiEndpoint.get(
   },
 );
 
-// The document sub-domians group
 export const documentsGroup = HttpApiGroup.make("documents")
   .add(ingestDocumentEndpoint)
   .add(documentStatusEndpoint)

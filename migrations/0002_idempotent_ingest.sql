@@ -1,6 +1,3 @@
--- Make document creation resumable and queue consumption lease-based.
--- Legacy queued/processing rows return to pending so a queue delivery can
--- claim them under the new state model.
 CREATE TABLE documents_next (
   id TEXT PRIMARY KEY,
   idempotency_key TEXT NOT NULL UNIQUE,

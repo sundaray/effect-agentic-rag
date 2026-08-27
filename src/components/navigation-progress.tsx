@@ -11,10 +11,6 @@ function trickleStep(current: number): number {
   return random(1, 5);
 }
 
-/**
- * One global top-of-page bar, shown while the router is navigating. Mounted
- * once in __root.tsx, never in a page.
- */
 export function NavigationProgress() {
   const isNavigating = useRouterState({
     select: (state) => state.status === "pending",
@@ -41,7 +37,6 @@ export function NavigationProgress() {
     clearAll();
 
     if (isNavigating) {
-      // Held back briefly so an instant navigation does not flash a bar.
       timers.start = window.setTimeout(() => {
         activeRef.current = true;
         setVisible(true);

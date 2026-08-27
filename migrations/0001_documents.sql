@@ -1,5 +1,3 @@
--- One row per uploaded PDF, tracking its ingest job.
--- Mirrors src/server/document/table.ts.
 CREATE TABLE documents (
   id TEXT PRIMARY KEY,
   filename TEXT NOT NULL,

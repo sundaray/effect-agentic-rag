@@ -9,13 +9,6 @@ import {
   INGEST_QUEUE_MAX_RETRIES,
 } from "./src/server/ingestion/config.ts";
 
-/* ============================================================
- * Resources
- *
- * These are declarations, not deployments. Nothing is created until
- * the Stack at the bottom yields them.
- * ============================================================ */
-
 export const Database = Cloudflare.D1.Database("Database", {
   migrationsDir: "./migrations",
 });
@@ -28,20 +21,10 @@ export const IngestDeadLetterQueue = Cloudflare.Queues.Queue(
   "IngestDeadLetterQueue",
 );
 
-// The index and the embeddings stored in it must agree on dimensions, so both
-// read the same constant. Changing it means rebuilding the index and
-// re-embedding every document.
 export const VectorIndex = Cloudflare.Vectorize.Index("VectorIndex", {
   dimensions: EMBEDDING_DIMENSIONS,
   metric: "cosine",
 });
-
-/* ============================================================
- * The Worker
- *
- * One Worker serves the app and consumes the queue. Its entry is
- * src/server.ts, which TanStack Start picks up by convention.
- * ============================================================ */
 
 export const App = Cloudflare.Website.Vite("App", {
   env: {
@@ -55,17 +38,10 @@ export const App = Cloudflare.Website.Vite("App", {
 
 export type WorkerEnv = Cloudflare.InferEnv<typeof App>;
 
-/* ============================================================
- * The Stack
- * ============================================================ */
-
 export default Alchemy.Stack(
   "Rag",
   {
     providers: Cloudflare.providers(),
-    // State lives in .alchemy/state, which is gitignored. Deleting that folder
-    // orphans the Cloudflare resources it tracks, so tear down with
-    // `pnpm run destroy` before removing it.
     state: Alchemy.localState(),
   },
   Effect.gen(function* () {
@@ -76,22 +52,17 @@ export default Alchemy.Stack(
     const vectorIndex = yield* VectorIndex;
     const app = yield* App;
 
-    // Vectorize can only filter on a metadata property that has an index,
-    // and every retrieval filters by docId.
     yield* Cloudflare.Vectorize.MetadataIndex("DocIdMetadataIndex", {
       indexName: vectorIndex.indexName,
       propertyName: "docId",
       indexType: "string",
     });
 
-    // Points the queue at this Worker's `queue` export.
     yield* Cloudflare.Queues.Consumer("IngestConsumer", {
       queueId: ingestQueue.queueId,
       scriptName: app.workerName,
       deadLetterQueue: deadLetterQueue.queueName,
       settings: {
-        // One document per invocation, so a bad message cannot take down
-        // the other documents batched with it.
         batchSize: 1,
         maxRetries: INGEST_QUEUE_MAX_RETRIES,
         maxConcurrency: INGEST_QUEUE_MAX_CONCURRENCY,

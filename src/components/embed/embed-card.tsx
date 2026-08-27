@@ -25,78 +25,41 @@ import {
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-/**
- * Presentational only. Every state of the home page is a value of
- * `EmbedCardState`, so each one can be rendered and reviewed on its own.
- *
- * The root element is the `<form>` itself rather than a div inside one. The
- * Embed button is a submit button, and a submit button with no form above it
- * does nothing at all, silently. Making the card the form is what stops any
- * caller from rendering the button outside one.
- */
-
 export type FileSummary = {
   readonly fileName: string;
   readonly sizeLabel: string;
 };
 
 export type EmbedCardState =
-  /** First load. Nothing selected. */
   | { readonly kind: "idle" }
-  /** A PDF is being dragged over the zone. */
   | { readonly kind: "dragOver" }
-  /**
-   * Something went wrong and the file it went wrong with is gone: rejected
-   * before it was opened, unreadable, or a job that failed. There is no card
-   * for it, because none of those leave a file worth keeping on screen.
-   */
   | { readonly kind: "error"; readonly message: string }
-  /** pdf.js is walking the pages in the browser. */
   | {
       readonly kind: "parsing";
       readonly file: FileSummary;
       readonly pagesDone: number;
       readonly pagesTotal: number;
     }
-  /** Text extracted. Embed is now live. */
   | {
       readonly kind: "parsed";
       readonly file: FileSummary;
       readonly pageCount: number;
     }
-  /**
-   * POST /api/documents is in flight. Text, not the file: pdf.js runs in the
-   * browser and the PDF itself never leaves it.
-   */
   | { readonly kind: "uploading"; readonly file: FileSummary }
-  /**
-   * The request failed. The file is untouched by that, and the pages are still
-   * in memory, so this one keeps its card and Embed sends the same body again.
-   */
   | {
       readonly kind: "serverError";
       readonly file: FileSummary;
       readonly pageCount: number;
       readonly message: string;
     }
-  /**
-   * A docId exists and the status is being polled. `failed` is not a status
-   * here: a run that fails clears itself back to `error`, so this card only
-   * ever describes a job that is still going or one that worked.
-   */
   | {
       readonly kind: "job";
       readonly file: FileSummary;
       readonly status: "pending" | "processing" | "ready";
       readonly detail: string;
-      /** A poll that could not be answered. The job itself may still be fine. */
       readonly alert?: string;
     };
 
-/**
- * Every handler is optional so the states gallery can render the card with no
- * behaviour attached.
- */
 export type EmbedCardHandlers = {
   readonly onSubmit?: FormEventHandler<HTMLFormElement>;
   readonly onSelectFiles?: (files: ReadonlyArray<File>) => void;
@@ -112,13 +75,6 @@ export function EmbedCard({
   state: EmbedCardState;
   handlers?: EmbedCardHandlers;
 }) {
-  // Locked while work is running, live again once it is over. A finished job
-  // is still a job, so leaving it in here left the zone greyed out after a
-  // document was ready and made a second one need a page reload.
-  //
-  // Nothing else is needed to support that: picking a file resets the card
-  // first, which clears the docId and hands the finished document down to the
-  // list below.
   const isBusy =
     state.kind === "parsing" ||
     state.kind === "uploading" ||
@@ -127,8 +83,6 @@ export function EmbedCard({
   return (
     <form
       noValidate
-      // Without a handler this still has to swallow the submit, or the gallery
-      // navigates away the first time someone presses Embed.
       onSubmit={handlers.onSubmit ?? ((event) => event.preventDefault())}
       className="flex w-full max-w-md flex-col gap-3 rounded-xl border border-border bg-card p-4"
     >
@@ -139,8 +93,6 @@ export function EmbedCard({
     </form>
   );
 }
-
-/* ---------------------------------------------------------------- drop area */
 
 function DropArea({
   state,
@@ -159,9 +111,6 @@ function DropArea({
       getDropOperation={(types) => (types.has("application/pdf") ? "copy" : "cancel")}
       onDrop={async (event) => {
         if (!handlers.onSelectFiles) return;
-        // DropZone has no cap of its own, so the count check is ours. Every
-        // dropped file is collected, not just the first, so dropping several
-        // reports the real problem instead of silently taking one.
         const dropped = await Promise.all(
           event.items
             .filter((item) => item.kind === "file")
@@ -175,8 +124,6 @@ function DropArea({
           (isDropTarget || forceDropTarget) &&
             "border-solid border-primary bg-primary/10",
           isFocusVisible && "outline-2 outline-offset-2 outline-ring",
-          // Not tinted red on an error. The banner says what went wrong, and
-          // this zone is the way out of it rather than the thing at fault.
           isDisabled && "pointer-events-none opacity-60",
         )
       }
@@ -213,13 +160,6 @@ function DropArea({
   );
 }
 
-/* -------------------------------------------------------------- error banner */
-
-/**
- * One slot for every message, directly under the zone the message is about.
- * Errors used to be split between a line here and a banner further down, which
- * was two treatments for one idea.
- */
 function ErrorBanner({ state }: { state: EmbedCardState }) {
   const message =
     state.kind === "error" || state.kind === "serverError"
@@ -241,8 +181,6 @@ function ErrorBanner({ state }: { state: EmbedCardState }) {
   );
 }
 
-/* ---------------------------------------------------------------- file card */
-
 function FileRow({
   state,
   handlers,
@@ -258,8 +196,6 @@ function FileRow({
     return null;
   }
 
-  // While the request is in flight the card is inert. The only progress signal
-  // is the spinner on the Embed button.
   const isInert = state.kind === "uploading";
 
   return (

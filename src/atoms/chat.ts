@@ -5,7 +5,6 @@ import type { Answer, AskQuestionPayload } from "@/server/chat/schemas";
 import { RagApiAtom } from "./api";
 import { empty } from "effect/Record";
 
-// One answer as it arrives: the text so far, and the pages it is based on
 export interface AnswerProgress {
   readonly text: string;
   readonly pages: ReadonlyArray<number>;

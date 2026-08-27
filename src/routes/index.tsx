@@ -9,9 +9,6 @@ export const Route = createFileRoute("/")({
 });
 
 function Home() {
-  // Held here rather than read out of the form, because the list below is what
-  // needs it: the file being embedded right now belongs to the panel, not to
-  // the list of things already embedded.
   const [activeDocId, setActiveDocId] = useState<string>();
 
   return (
@@ -25,17 +22,6 @@ function Home() {
 
         <EmbedForm onActiveDocument={setActiveDocId} />
 
-        {/*
-          The saved list lives in localStorage, which the server cannot read, so
-          it cannot be part of the first HTML. `ClientOnly` keeps the subtree off
-          the server entirely, which both avoids a hydration mismatch and stops
-          the store's layer from ever being built where `localStorage` does not
-          exist.
-
-          The fallback is nothing rather than a skeleton on purpose. A first
-          visit has no documents, and a skeleton would promise a section that
-          then resolves to empty.
-        */}
         <ClientOnly>
           <SavedDocuments excludeDocId={activeDocId} />
         </ClientOnly>

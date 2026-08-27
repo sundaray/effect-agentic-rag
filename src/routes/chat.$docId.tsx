@@ -30,17 +30,10 @@ export const Route = createFileRoute("/chat/$docId")({
   component: ChatPage,
 });
 
-/** Long enough for any real question, short enough to bound the request body. */
 const MAX_QUESTION_LENGTH = 1000;
 
-/**
- * The key for the turn that does not exist yet, so that the hooks below always
- * have an atom to hold on to. It stays `Initial` forever and the page ignores
- * it while there is no live turn.
- */
 const NO_TURN = "";
 
-/** A question on screen. The answer lives in that turn's atom, not here. */
 type Turn = {
   readonly id: string;
   readonly question: string;

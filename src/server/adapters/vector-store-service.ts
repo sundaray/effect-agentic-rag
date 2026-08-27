@@ -17,18 +17,12 @@ export interface RetrievedChunk {
   readonly score: number;
 }
 
-/* ============================================================
- * Errors
- * ============================================================ */
 export class VectorStoreError extends Data.TaggedError("VectorStoreError")<{
   readonly operation: string;
   readonly retryable: boolean;
   readonly cause: string;
 }> {}
 
-/* ============================================================
- * 1. DEFINITION
- * ============================================================ */
 export class VectorStoreService extends Context.Service<
   VectorStoreService,
   {
@@ -43,26 +37,15 @@ export class VectorStoreService extends Context.Service<
   }
 >()("rag/VectorStoreService") {}
 
-/* ============================================================
- * 2. IMPLEMENTATION
- * ============================================================ */
-
-// Vectorize caps topK at 50 whenever full metadata is returned
 const MAX_TOP_K = 50;
 
-// Weak matches are filler: they cost prompt tokens and give the model something
-// irrelevant to work around. Deliberately low, because a threshold set too high
-// makes the answer claim the document does not cover what it plainly does.
 const MIN_SIMILARITY_SCORE = 0.3;
 
-// Jittered so concurrent consumers do not retry in lockstep after a shared failure
 const vectorStoreRetryPolicy = {
   times: 2,
   schedule: Schedule.exponential("500 millis").pipe(Schedule.jittered),
 };
 
-// Bounded so an attempt plus its retries stays well inside the ingestion
-// attempt budget, which in turn has to finish before the processing lease expires
 const VECTOR_STORE_TIMEOUT = "30 seconds";
 
 function timeoutFailure(operation: string) {

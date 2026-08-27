@@ -38,31 +38,14 @@ const PARSE_MESSAGES: Record<ExtractionFailure, string> = {
   workerFailed: "The PDF reader failed to start. Reload the page and try again.",
 };
 
-/** Local extraction state. None of this belongs to the form values. */
 type Extraction =
   | { readonly kind: "none" }
   | { readonly kind: "running"; readonly pagesDone: number; readonly pagesTotal: number }
   | { readonly kind: "done"; readonly pages: ReadonlyArray<PdfPage> };
 
-/**
- * One component for the whole run: pick a file, read it, send it, watch it
- * index, open the chat.
- *
- * It used to be three, split at the moment a docId arrived, because polling
- * needs an id and hooks cannot be called conditionally. That split unmounted
- * the form element and every piece of state behind it halfway through the run,
- * which is what left the Embed button on a failed job attached to no form and
- * holding no pages to send. `documentStatusAtom` taking a null id removes the
- * reason for the split, so the form now outlives the whole run.
- */
 export function EmbedForm({
   onActiveDocument,
 }: {
-  /**
-   * Called with the document this card is now reporting on, so the page can
-   * leave it out of any list it shows elsewhere, and with `undefined` when the
-   * card goes back to having nothing to report.
-   */
   readonly onActiveDocument?: (docId: string | undefined) => void;
 }) {
   const navigate = useNavigate();
@@ -84,8 +67,6 @@ export function EmbedForm({
   const [serverError, setServerError] = useState<string | null>(null);
   const [failureMessage, setFailureMessage] = useState<string | null>(null);
 
-  // Held across retries on purpose. Resending the same body with the same key
-  // is what makes a retry safe; a fresh key would create a second document.
   const idempotencyKey = useRef<string | null>(null);
   const abortController = useRef<AbortController | null>(null);
 
@@ -121,8 +102,6 @@ export function EmbedForm({
       if (!selected) return;
 
       setValue("file", selected, { shouldValidate: true });
-      // The schema owns type, size, and emptiness. Only run pdf.js once those
-      // pass, so a 60 MB file is never read into memory to be rejected after.
       const parsed = uploadFormStandardSchema["~standard"].validate({
         file: selected,
       });
@@ -146,9 +125,6 @@ export function EmbedForm({
 
       if (controller.signal.aborted) return;
 
-      // A PDF that cannot be read will never embed, so keeping its card would
-      // leave a dead file on screen for the reader to work out what to do with.
-      // The card goes and the reason takes its place above the drop zone.
       if (result === null || !result.ok) {
         reset();
         setFailureMessage(
@@ -180,10 +156,6 @@ export function EmbedForm({
         setDocId(accepted.docId);
         onActiveDocument?.(accepted.docId);
 
-        // Saved the moment the server accepts it, not once it is ready.
-        // Reloading while it indexes would otherwise lose it for good: the card
-        // forgets the job, and a document nothing holds the id for can never be
-        // reached again.
         if (file) {
           setSaved((saved) =>
             withSavedDocument(saved, {
@@ -194,9 +166,6 @@ export function EmbedForm({
         }
       },
       onFailure: (cause) => {
-        // Typed wire errors carry their own copy. Transport failures never
-        // reach the error channel at all, they arrive as defects, which is
-        // exactly how we know nothing answered.
         const failure = Cause.findErrorOption(cause);
         setServerError(
           Option.isSome(failure) ? failure.value.message : NETWORK_MESSAGE,
@@ -208,12 +177,6 @@ export function EmbedForm({
   const job = docId === null ? null : jobViewFor(statusResult);
   const jobFailure = job?.kind === "over" ? job.message : null;
 
-  // A run that ends badly clears itself, so the reader is left in front of a
-  // working drop zone rather than a card whose only button does nothing.
-  //
-  // A layout effect rather than an effect because the state below already
-  // renders the message this pass. Both renders paint the same thing, so the
-  // dead card never reaches the screen.
   useLayoutEffect(() => {
     if (jobFailure === null) return;
     reset();
@@ -221,7 +184,6 @@ export function EmbedForm({
   }, [jobFailure, reset]);
 
   const state = cardStateFor({
-    // Whichever is live. All three describe a file that is no longer here.
     message: errors.file?.message ?? jobFailure ?? failureMessage,
     file,
     extraction,
@@ -247,15 +209,6 @@ export function EmbedForm({
   );
 }
 
-/* ----------------------------------------------------------------- the job */
-
-/**
- * What the poll says, split by whether the run can still get anywhere.
- *
- * `over` is not the same as an error arriving. A database that could not answer
- * one poll says nothing about the job, so that stays `live` and shows the
- * trouble as an alert beside a card that is still running.
- */
 type JobView =
   | { readonly kind: "over"; readonly message: string }
   | {
@@ -265,7 +218,6 @@ type JobView =
       readonly alert?: string;
     };
 
-/** Read off the atom, so the endpoint's error union is never restated here. */
 type StatusResult =
   ReturnType<typeof documentStatusAtom> extends Atom.Atom<infer Value>
     ? Value
@@ -280,8 +232,6 @@ function jobViewFor(result: StatusResult): JobView {
         detail: "Preparing text",
       }),
     )
-    // The server is reachable and has never heard of this id. Waiting cannot
-    // fix that, so the run is over.
     .onErrorTag(
       "DocumentNotFoundError",
       (): JobView => ({
@@ -289,10 +239,6 @@ function jobViewFor(result: StatusResult): JobView {
         message: "We lost track of this document. Please try again.",
       }),
     )
-    // One poll that could not be answered says nothing about the job, so the
-    // card carries on saying what is almost certainly still true and the banner
-    // carries the doubt. "Last known status" used to sit here, which named a
-    // status instead of giving one.
     .onErrorTag(
       "DocumentDbError",
       (error): JobView => ({
@@ -327,8 +273,6 @@ function jobViewFor(result: StatusResult): JobView {
     .exhaustive();
 }
 
-/* --------------------------------------------------------------- the state */
-
 function cardStateFor({
   message,
   file,
@@ -344,11 +288,9 @@ function cardStateFor({
   serverError: string | null;
   job: JobView | null;
 }): EmbedCardState {
-  // First, because the file this is about has already been let go of.
   if (message) return { kind: "error", message };
   if (!file) return { kind: "idle" };
 
-  // Then the job, because once the server has the pages nothing local matters.
   if (job !== null && job.kind === "live") {
     return {
       kind: "job",

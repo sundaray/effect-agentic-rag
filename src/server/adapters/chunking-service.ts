@@ -16,9 +16,6 @@ export class ChunkingError extends Data.TaggedError("ChunkingError")<{
   readonly cause: string;
 }> {}
 
-/* ============================================================
- * 1. DEFINITION
- * ============================================================ */
 export class ChunkingService extends Context.Service<
   ChunkingService,
   {
@@ -27,10 +24,6 @@ export class ChunkingService extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<TextChunk>, ChunkingError>;
   }
 >()("rag/ChunkingService") {}
-
-/* ============================================================
- * 2. IMPLEMENTATION
- * ============================================================ */
 
 export const chunkingServiceLive = Layer.sync(ChunkingService, () => {
   const splitter = new RecursiveCharacterTextSplitter({

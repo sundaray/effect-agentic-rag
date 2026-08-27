@@ -1,10 +1,6 @@
 import { Context, Data, Effect, Layer } from "effect";
 import type { R2Bucket } from "@cloudflare/workers-types";
 
-/* ============================================================
- * Errors (server-internal, never cross the wire)
- * ============================================================ */
-
 export class StoragePutError extends Data.TaggedError("StoragePutError")<{
   readonly key: string;
   readonly cause: string;
@@ -25,10 +21,6 @@ export class StorageObjectNotFoundError extends Data.TaggedError(
   "StorageObjectNotFoundError",
 )<{ readonly key: string }> {}
 
-/* ============================================================
- * 1. DEFINITION
- * ============================================================ */
-
 export class StorageService extends Context.Service<
   StorageService,
   {
@@ -47,13 +39,7 @@ export class StorageService extends Context.Service<
   }
 >()("rag/StorageService") {}
 
-/* ============================================================
- * 2. IMPLEMENTATION
- * ============================================================ */
 export function storageServiceLive(bucket: R2Bucket) {
-  // ============================================
-  // Store a JSON document without replacing an object from another request
-  // ============================================
   function putJsonIfAbsent(
     key: string,
     value: unknown,
@@ -118,9 +104,6 @@ export function storageServiceLive(bucket: R2Bucket) {
     );
   }
 
-  // ============================================
-  // Read a JSON document. The caller re-validates it with a Schema.
-  // ============================================
   function getJson(key: string) {
     return Effect.tryPromise({
       try: () => bucket.get(key),
@@ -136,8 +119,6 @@ export function storageServiceLive(bucket: R2Bucket) {
           objectBody === null
             ? Effect.fail(new StorageObjectNotFoundError({ key }))
             : Effect.tryPromise({
-                // R2ObjectBody.json<T>() is unconstrained, so an inferred T
-                // would silently follow the annotation above. Pin it.
                 try: () => objectBody.json<unknown>(),
                 catch: (error) =>
                   new StorageGetError({ key, cause: String(error) }),
