@@ -1,5 +1,7 @@
 # Agentic RAG
 
+![The app answering questions about a PDF, with the pages each answer came from](docs/chat-with-pdf-home-page.png)
+
 This is a demo showing how to build an agentic RAG app for chatting with PDFs.
 
 Upload a PDF, ask questions about it, and get answers grounded in the document along with the page numbers the answers came from.
