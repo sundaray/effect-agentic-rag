@@ -66,26 +66,13 @@ Finally, deploy the app:
 pnpm run deploy
 ```
 
-Alchemy creates the D1 database, the R2 bucket, the two queues, and the Vectorize index, runs the migrations in `migrations/`, and uploads the Worker. When the deploy finishes you get a URL. Open it and upload a PDF to check that everything works.
+Once the deployment is complete, you'll get a URL. Open it to make sure the application is running correctly.
 
-## Running it locally
-
-```bash
-pnpm dev
-```
-
-This starts the app on http://localhost:3000 in a separate dev stage, so it leaves the deployed app alone. D1 and R2 run on your machine, under `.alchemy/local`.
-
-To check types:
-
-```bash
-pnpm typecheck
-```
-
-## Cleaning up
-
-```bash
-pnpm run destroy
-```
-
-This deletes the Worker, the D1 database, the R2 bucket, the queues, and the Vectorize index, so nothing is left behind in your Cloudflare account. Run `pnpm run deploy` again whenever you want the app back.
+> [!NOTE]
+> You can destroy the deployment by running:
+>
+> ```bash
+> pnpm run destroy
+> ```
+>
+> This deletes the Worker, the D1 database, the R2 bucket, the queues, and the Vectorize index, so nothing is left behind in your Cloudflare account. Run `pnpm run deploy` again whenever you want the app back.
