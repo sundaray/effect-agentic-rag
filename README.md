@@ -33,7 +33,7 @@ The app uses OpenAI's embedding model to turn text into vectors and a text gener
 Clone the repo and install the packages:
 
 ```bash
-git clone https://github.com/sundaray/effect-agentic-rag.git
+git clone https://github.com/effective-software/effect-agentic-rag.git
 cd effect-agentic-rag
 pnpm install
 ```
