@@ -12,6 +12,4 @@ dist
 
 .DS_Store
 *.log
-
-# Read-only copy of the Effect v4 source, kept locally for API reference.
 effect

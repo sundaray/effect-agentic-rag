@@ -18,6 +18,6 @@ CREATE TABLE messages (
     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
 );
 
-CREATE INDEX messages_conversation_created_idx 
+CREATE INDEX messages_conversation_created_idx
   ON messages(conversation_id, created_at, id);
 
