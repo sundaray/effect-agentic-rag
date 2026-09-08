@@ -66,7 +66,9 @@ Finally, deploy the app:
 pnpm run deploy
 ```
 
-Once the deployment is complete, you'll get a URL. Open it to make sure the application is running correctly.
+Once the deployment is complete, you'll get a URL. Open it.
+
+On the home page, click **Upload PDF**. This takes you to the `/embed` page, where you can select a PDF and embed it. Once embedding is complete, you'll be taken to the chat page for that PDF, where you can start asking questions.
 
 > [!NOTE]
 > You can destroy the deployment by running:
