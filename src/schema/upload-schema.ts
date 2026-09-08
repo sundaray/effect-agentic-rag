@@ -34,5 +34,4 @@ export const uploadFormStandardSchema =
 
 export type UploadFormValues = typeof uploadFormSchema.Type;
 
-/** Dropping several files at once is the only way to get more than one. */
 export const MULTIPLE_FILES_MESSAGE = "Drop one file at a time.";

@@ -7,12 +7,19 @@ import {
   ChatDocumentNotFoundError,
   ChatRateLimitedError,
   ChatUnavailableError,
+  ConversationNotFoundError,
   DocumentIndexingFailedError,
   DocumentNotReadyError,
 } from "@/server/chat/errors";
 import { runAgentLoop } from "@/server/chat/agent-loop";
 import { documentPrompt } from "@/server/chat/prompt";
-import type { Answer, AskQuestionPayload } from "@/server/chat/schemas";
+import type {
+  Answer,
+  AskQuestionPayload,
+  Conversation,
+  ConversationHistoryMessage,
+} from "@/server/chat/schemas";
+import { MAX_CONVERSATION_TITLE_LENGTH } from "@/server/chat/schemas";
 import { RetrievalService } from "@/server/retrieval/service";
 import type { SearchDocumentError } from "@/server/chat/tools/search-document";
 import { ConversationRepo } from "@/server/chat/conversation-repo";
@@ -49,9 +56,56 @@ function documentProblem(docId: string) {
   );
 }
 
+function automaticConversationTitle(question: string) {
+  if (question.length <= MAX_CONVERSATION_TITLE_LENGTH) {
+    return question;
+  }
+
+  return `${question.slice(0, MAX_CONVERSATION_TITLE_LENGTH - 1).trimEnd()}…`;
+}
+
 export class ChatService extends Context.Service<
   ChatService,
   {
+    createConversation: (
+      docId: string,
+    ) => Effect.Effect<
+      Conversation,
+      | ChatDocumentNotFoundError
+      | DocumentNotReadyError
+      | DocumentIndexingFailedError
+      | ChatUnavailableError
+    >;
+
+    listConversations: (
+      docId: string,
+    ) => Effect.Effect<ReadonlyArray<Conversation>, ChatUnavailableError>;
+
+    renameConversation: (
+      conversationId: string,
+      docId: string,
+      title: string,
+    ) => Effect.Effect<
+      Conversation,
+      ConversationNotFoundError | ChatUnavailableError
+    >;
+
+    deleteConversation: (
+      conversationId: string,
+      docId: string,
+    ) => Effect.Effect<
+      { readonly id: string },
+      ConversationNotFoundError | ChatUnavailableError
+    >;
+
+    getConversationHistory: (
+      conversationId: string,
+      docId: string,
+    ) => Effect.Effect<
+      ReadonlyArray<ConversationHistoryMessage>,
+      ChatUnavailableError
+    >;
+
     askQuestion: (
       payload: AskQuestionPayload,
     ) => Effect.Effect<
@@ -99,11 +153,18 @@ export const chatServiceLive = Layer.effect(
           .pipe(Effect.mapError(() => new ChatUnavailableError({})));
 
         const history = yield* conversations
-          .listMessages(payload.conversationId, 20)
+          .listRecentMessages(payload.conversationId, 20)
           .pipe(Effect.mapError(() => new ChatUnavailableError({})));
 
         yield* conversations
           .appendMessage(payload.conversationId, "user", payload.question)
+          .pipe(Effect.mapError(() => new ChatUnavailableError({})));
+
+        yield* conversations
+          .setAutomaticTitle(
+            payload.conversationId,
+            automaticConversationTitle(payload.question),
+          )
           .pipe(Effect.mapError(() => new ChatUnavailableError({})));
 
         const prompt = documentPrompt(payload.question, history);
@@ -162,20 +223,23 @@ export const chatServiceLive = Layer.effect(
           Stream.concat(
             Stream.fromEffect(Effect.gen(function* () {
               const content = yield* Ref.get(answerText);
+              const pageNumbers = yield* Ref.get(pages);
+              const sourcePages = [...new Set(pageNumbers)].sort(
+                (firstPage, secondPage) => firstPage - secondPage,
+              );
+
               yield* conversations
                 .appendMessage(
                   payload.conversationId,
                   "assistant",
                   content,
+                  sourcePages,
                 )
                 .pipe(Effect.mapError(() => new ChatUnavailableError({})));
 
-              const pageNumbers = yield* Ref.get(pages);
               return {
                 type: "sources",
-                pages: [...new Set(pageNumbers)].sort(
-                  (firstPage, secondPage) => firstPage - secondPage,
-                ),
+                pages: sourcePages,
               } satisfies Answer;
             })),
           ),
@@ -183,6 +247,65 @@ export const chatServiceLive = Layer.effect(
       });
     }
 
-    return ChatService.of({ askQuestion });
+    function getConversationHistory(
+      conversationId: string,
+      docId: string,
+    ) {
+      return conversations
+        .listConversationMessages(conversationId, docId)
+        .pipe(Effect.mapError(() => new ChatUnavailableError({})));
+    }
+
+    function createConversation(docId: string) {
+      return requireReadyDocument(docId).pipe(
+        Effect.flatMap(() => conversations.createConversation(docId)),
+        Effect.mapError((error) =>
+          error._tag === "ConversationRepoError"
+            ? new ChatUnavailableError({})
+            : error,
+        ),
+      );
+    }
+
+    function listConversations(docId: string) {
+      return conversations
+        .listConversations(docId)
+        .pipe(Effect.mapError(() => new ChatUnavailableError({})));
+    }
+
+    function renameConversation(
+      conversationId: string,
+      docId: string,
+      title: string,
+    ) {
+      return conversations.renameConversation(conversationId, docId, title).pipe(
+        Effect.mapError(() => new ChatUnavailableError({})),
+        Effect.flatMap((conversation) =>
+          conversation === null
+            ? Effect.fail(new ConversationNotFoundError({ conversationId }))
+            : Effect.succeed(conversation),
+        ),
+      );
+    }
+
+    function deleteConversation(conversationId: string, docId: string) {
+      return conversations.deleteConversation(conversationId, docId).pipe(
+        Effect.mapError(() => new ChatUnavailableError({})),
+        Effect.flatMap((deleted) =>
+          deleted
+            ? Effect.succeed({ id: conversationId })
+            : Effect.fail(new ConversationNotFoundError({ conversationId })),
+        ),
+      );
+    }
+
+    return ChatService.of({
+      askQuestion,
+      createConversation,
+      listConversations,
+      renameConversation,
+      deleteConversation,
+      getConversationHistory,
+    });
   }),
 );

@@ -10,12 +10,19 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as EmbedRouteImport } from './routes/embed'
 import { Route as ApiSplatRouteImport } from './routes/api/$'
 import { Route as ChatDocIdRouteImport } from './routes/chat.$docId'
+import { Route as ChatDocIdConversationIdRouteImport } from './routes/chat.$docId_.$conversationId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const EmbedRoute = EmbedRouteImport.update({
+  id: '/embed',
+  path: '/embed',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiSplatRoute = ApiSplatRouteImport.update({
@@ -28,35 +35,56 @@ const ChatDocIdRoute = ChatDocIdRouteImport.update({
   path: '/chat/$docId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ChatDocIdConversationIdRoute = ChatDocIdConversationIdRouteImport.update({
+  id: '/chat/$docId_/$conversationId',
+  path: '/chat/$docId/$conversationId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/embed': typeof EmbedRoute
   '/api/$': typeof ApiSplatRoute
   '/chat/$docId': typeof ChatDocIdRoute
+  '/chat/$docId/$conversationId': typeof ChatDocIdConversationIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/embed': typeof EmbedRoute
   '/api/$': typeof ApiSplatRoute
   '/chat/$docId': typeof ChatDocIdRoute
+  '/chat/$docId/$conversationId': typeof ChatDocIdConversationIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/embed': typeof EmbedRoute
   '/api/$': typeof ApiSplatRoute
   '/chat/$docId': typeof ChatDocIdRoute
+  '/chat/$docId_/$conversationId': typeof ChatDocIdConversationIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/api/$' | '/chat/$docId'
+  fullPaths:
+    '/' | '/embed' | '/api/$' | '/chat/$docId' | '/chat/$docId/$conversationId'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/api/$' | '/chat/$docId'
-  id: '__root__' | '/' | '/api/$' | '/chat/$docId'
+  to:
+    '/' | '/embed' | '/api/$' | '/chat/$docId' | '/chat/$docId/$conversationId'
+  id:
+    | '__root__'
+    | '/'
+    | '/embed'
+    | '/api/$'
+    | '/chat/$docId'
+    | '/chat/$docId_/$conversationId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  EmbedRoute: typeof EmbedRoute
   ApiSplatRoute: typeof ApiSplatRoute
   ChatDocIdRoute: typeof ChatDocIdRoute
+  ChatDocIdConversationIdRoute: typeof ChatDocIdConversationIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -66,6 +94,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/embed': {
+      id: '/embed'
+      path: '/embed'
+      fullPath: '/embed'
+      preLoaderRoute: typeof EmbedRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/$': {
@@ -82,13 +117,22 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatDocIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/chat/$docId_/$conversationId': {
+      id: '/chat/$docId_/$conversationId'
+      path: '/chat/$docId/$conversationId'
+      fullPath: '/chat/$docId/$conversationId'
+      preLoaderRoute: typeof ChatDocIdConversationIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  EmbedRoute: EmbedRoute,
   ApiSplatRoute: ApiSplatRoute,
   ChatDocIdRoute: ChatDocIdRoute,
+  ChatDocIdConversationIdRoute: ChatDocIdConversationIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

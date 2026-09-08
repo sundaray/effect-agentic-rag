@@ -31,5 +31,5 @@ export const documentStatusAtom = Atom.family((docId: string | null) =>
           Stream.schedule(Schedule.spaced(POLL_INTERVAL)),
           Stream.takeUntil((status) => isTerminalStatus(status.status)),
         ),
-  ),
+  ).pipe(Atom.withServerValueInitial),
 );

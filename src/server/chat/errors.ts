@@ -64,3 +64,16 @@ export class ChatUnavailableError extends Schema.TaggedErrorClass<ChatUnavailabl
   },
   { httpApiStatus: 503 },
 ) {}
+
+export class ConversationNotFoundError extends Schema.TaggedErrorClass<ConversationNotFoundError>()(
+  "ConversationNotFoundError",
+  {
+    conversationId: Schema.String,
+    message: Schema.String.pipe(
+      Schema.withConstructorDefault(
+        Effect.succeed("We could not find this conversation."),
+      ),
+    ),
+  },
+  { httpApiStatus: 404 },
+) {}

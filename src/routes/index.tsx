@@ -1,31 +1,36 @@
+import { useAtomValue } from "@effect/atom-react";
 import { ClientOnly, createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect } from "react";
 
-import { EmbedForm } from "@/components/embed/embed-form";
-import { SavedDocuments } from "@/components/home/saved-documents";
+import { savedDocumentsAtom } from "@/atoms/saved-documents";
+import { EmptyChatHome } from "@/components/chat/empty-chat-home";
 
 export const Route = createFileRoute("/")({
   component: Home,
 });
 
 function Home() {
-  const [activeDocId, setActiveDocId] = useState<string>();
-
   return (
-    <main className="grid min-h-screen place-items-center bg-background px-6 py-12 text-foreground">
-      <div className="flex w-full max-w-md flex-col gap-6">
-        <div className="flex flex-col gap-2 text-center">
-          <h1 className="font-heading text-3xl font-semibold tracking-tight">
-            Chat with PDF
-          </h1>
-        </div>
-
-        <EmbedForm onActiveDocument={setActiveDocId} />
-
-        <ClientOnly>
-          <SavedDocuments excludeDocId={activeDocId} />
-        </ClientOnly>
-      </div>
-    </main>
+    <ClientOnly fallback={<EmptyChatHome />}>
+      <ResumeLastChat />
+    </ClientOnly>
   );
+}
+
+function ResumeLastChat() {
+  const savedDocuments = useAtomValue(savedDocumentsAtom);
+  const navigate = Route.useNavigate();
+  const mostRecentDocument = savedDocuments[0];
+
+  useEffect(() => {
+    if (mostRecentDocument === undefined) return;
+
+    void navigate({
+      to: "/chat/$docId",
+      params: { docId: mostRecentDocument.docId },
+      replace: true,
+    });
+  }, [mostRecentDocument, navigate]);
+
+  return <EmptyChatHome resuming={mostRecentDocument !== undefined} />;
 }

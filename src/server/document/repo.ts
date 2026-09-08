@@ -1,6 +1,6 @@
 import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import { Context, Data, Effect, Layer } from "effect";
+import { Clock, Context, Data, Effect, Layer } from "effect";
 import type { D1Database } from "@cloudflare/workers-types";
 
 import type { DocumentStatus, DocumentStatusValue } from "./schemas";
@@ -115,61 +115,64 @@ export function documentRepoLayer(d1Database: D1Database) {
     );
   }
 
-  // Insert once per idempotency key, then return the row that won.
   function reservePendingUpload(input: ReservePendingUploadInput) {
-    return runQuery("reservePendingUpload", input.candidateDocId, async () => {
-      const now = Date.now();
-      const insertedRows = await db
-        .insert(documentsTable)
-        .values({
-          id: input.candidateDocId,
-          idempotencyKey: input.idempotencyKey,
-          requestHash: input.requestHash,
-          r2Key: input.r2Key,
-          fileName: input.fileName,
-          pipelineVersion: input.pipelineVersion,
-          status: "pending",
-          createdAt: now,
-          updatedAt: now,
-        })
-        .onConflictDoNothing({ target: documentsTable.idempotencyKey })
-        .returning({
-          docId: documentsTable.id,
-          requestHash: documentsTable.requestHash,
-          r2Key: documentsTable.r2Key,
-          pipelineVersion: documentsTable.pipelineVersion,
-          status: documentsTable.status,
-          leaseExpiresAt: documentsTable.leaseExpiresAt,
-        });
+    return Clock.currentTimeMillis.pipe(
+      Effect.flatMap((now) =>
+        runQuery("reservePendingUpload", input.candidateDocId, async () => {
+          const insertedRows = await db
+            .insert(documentsTable)
+            .values({
+              id: input.candidateDocId,
+              idempotencyKey: input.idempotencyKey,
+              requestHash: input.requestHash,
+              r2Key: input.r2Key,
+              fileName: input.fileName,
+              pipelineVersion: input.pipelineVersion,
+              status: "pending",
+              createdAt: now,
+              updatedAt: now,
+            })
+            .onConflictDoNothing({ target: documentsTable.idempotencyKey })
+            .returning({
+              docId: documentsTable.id,
+              requestHash: documentsTable.requestHash,
+              r2Key: documentsTable.r2Key,
+              pipelineVersion: documentsTable.pipelineVersion,
+              status: documentsTable.status,
+              leaseExpiresAt: documentsTable.leaseExpiresAt,
+            });
 
-      const insertedRow = insertedRows[0];
-      if (insertedRow !== undefined) {
-        return insertedRow satisfies UploadReservation;
-      }
+          const insertedRow = insertedRows[0];
+          if (insertedRow !== undefined) {
+            return insertedRow satisfies UploadReservation;
+          }
 
-      const existingRows = await db
-        .select({
-          docId: documentsTable.id,
-          requestHash: documentsTable.requestHash,
-          r2Key: documentsTable.r2Key,
-          pipelineVersion: documentsTable.pipelineVersion,
-          status: documentsTable.status,
-          leaseExpiresAt: documentsTable.leaseExpiresAt,
-        })
-        .from(documentsTable)
-        .where(eq(documentsTable.idempotencyKey, input.idempotencyKey))
-        .limit(1);
+          const existingRows = await db
+            .select({
+              docId: documentsTable.id,
+              requestHash: documentsTable.requestHash,
+              r2Key: documentsTable.r2Key,
+              pipelineVersion: documentsTable.pipelineVersion,
+              status: documentsTable.status,
+              leaseExpiresAt: documentsTable.leaseExpiresAt,
+            })
+            .from(documentsTable)
+            .where(eq(documentsTable.idempotencyKey, input.idempotencyKey))
+            .limit(1);
 
-      const existingRow = existingRows[0];
-      if (existingRow === undefined) {
-        throw new Error("The upload reservation disappeared after a conflict.");
-      }
+          const existingRow = existingRows[0];
+          if (existingRow === undefined) {
+            throw new Error(
+              "The upload reservation disappeared after a conflict.",
+            );
+          }
 
-      return existingRow satisfies UploadReservation;
-    });
+          return existingRow satisfies UploadReservation;
+        }),
+      ),
+    );
   }
 
-  // Claim a pending job or take over a processing job whose lease expired.
   function claimForProcessing(input: ClaimForProcessingInput) {
     return runQuery("claimForProcessing", input.docId, async () => {
       const claimedRows = await db
@@ -251,84 +254,95 @@ export function documentRepoLayer(d1Database: D1Database) {
     });
   }
 
-  // Return a retryable job to pending only while this worker owns the lease.
   function releaseForRetry(docId: string, processingToken: string) {
-    return runQuery("releaseForRetry", docId, () =>
-      db
-        .update(documentsTable)
-        .set({
-          status: "pending",
-          processingToken: null,
-          leaseExpiresAt: null,
-          updatedAt: Date.now(),
-        })
-        .where(
-          and(
-            eq(documentsTable.id, docId),
-            eq(documentsTable.status, "processing"),
-            eq(documentsTable.processingToken, processingToken),
-          ),
-        )
-        .returning({ id: documentsTable.id }),
-    ).pipe(Effect.map((releasedRows) => releasedRows.length > 0));
+    return Clock.currentTimeMillis.pipe(
+      Effect.flatMap((now) =>
+        runQuery("releaseForRetry", docId, () =>
+          db
+            .update(documentsTable)
+            .set({
+              status: "pending",
+              processingToken: null,
+              leaseExpiresAt: null,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(documentsTable.id, docId),
+                eq(documentsTable.status, "processing"),
+                eq(documentsTable.processingToken, processingToken),
+              ),
+            )
+            .returning({ id: documentsTable.id }),
+        ),
+      ),
+      Effect.map((releasedRows) => releasedRows.length > 0),
+    );
   }
 
-  // Finish only while this worker still owns the processing token.
   function markReady(
     docId: string,
     processingToken: string,
     chunkCount: number,
   ) {
-    return runQuery("markReady", docId, () =>
-      db
-        .update(documentsTable)
-        .set({
-          status: "ready",
-          processingToken: null,
-          leaseExpiresAt: null,
-          chunkCount,
-          error: null,
-          updatedAt: Date.now(),
-        })
-        .where(
-          and(
-            eq(documentsTable.id, docId),
-            eq(documentsTable.status, "processing"),
-            eq(documentsTable.processingToken, processingToken),
-          ),
-        )
-        .returning({ id: documentsTable.id }),
-    ).pipe(Effect.map((readyRows) => readyRows.length > 0));
+    return Clock.currentTimeMillis.pipe(
+      Effect.flatMap((now) =>
+        runQuery("markReady", docId, () =>
+          db
+            .update(documentsTable)
+            .set({
+              status: "ready",
+              processingToken: null,
+              leaseExpiresAt: null,
+              chunkCount,
+              error: null,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(documentsTable.id, docId),
+                eq(documentsTable.status, "processing"),
+                eq(documentsTable.processingToken, processingToken),
+              ),
+            )
+            .returning({ id: documentsTable.id }),
+        ),
+      ),
+      Effect.map((readyRows) => readyRows.length > 0),
+    );
   }
 
-  // Store public failure copy only while this worker owns the processing token.
   function markFailed(
     docId: string,
     processingToken: string,
     errorMessage: string,
   ) {
-    return runQuery("markFailed", docId, () =>
-      db
-        .update(documentsTable)
-        .set({
-          status: "failed",
-          processingToken: null,
-          leaseExpiresAt: null,
-          error: errorMessage,
-          updatedAt: Date.now(),
-        })
-        .where(
-          and(
-            eq(documentsTable.id, docId),
-            eq(documentsTable.status, "processing"),
-            eq(documentsTable.processingToken, processingToken),
-          ),
-        )
-        .returning({ id: documentsTable.id }),
-    ).pipe(Effect.map((failedRows) => failedRows.length > 0));
+    return Clock.currentTimeMillis.pipe(
+      Effect.flatMap((now) =>
+        runQuery("markFailed", docId, () =>
+          db
+            .update(documentsTable)
+            .set({
+              status: "failed",
+              processingToken: null,
+              leaseExpiresAt: null,
+              error: errorMessage,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(documentsTable.id, docId),
+                eq(documentsTable.status, "processing"),
+                eq(documentsTable.processingToken, processingToken),
+              ),
+            )
+            .returning({ id: documentsTable.id }),
+        ),
+      ),
+      Effect.map((failedRows) => failedRows.length > 0),
+    );
   }
 
-  // Read the status that the browser polls.
   function findStatus(docId: string) {
     return runQuery("findStatus", docId, () =>
       db

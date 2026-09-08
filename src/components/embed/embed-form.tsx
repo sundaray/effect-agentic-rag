@@ -3,7 +3,13 @@ import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { Cause, Exit, Option } from "effect";
 import { Atom, AsyncResult } from "effect/unstable/reactivity";
 import { standardSchemaResolver } from "@hookform/resolvers/standard-schema";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useForm } from "react-hook-form";
 
 import { documentStatusAtom, ingestDocumentAtom } from "@/atoms/document";
@@ -112,18 +118,31 @@ export function EmbedForm({
         fileName: selected.name,
         sizeLabel: formatBytes(selected.size),
       });
+    },
+    [reset, setError, setValue],
+  );
 
+  const onSubmit = handleSubmit(async (values) => {
+    setServerError(null);
+    if (!values.file) return;
+
+    let pages: ReadonlyArray<PdfPage>;
+
+    if (extraction.kind === "done") {
+      pages = extraction.pages;
+    } else {
       const controller = new AbortController();
       abortController.current = controller;
       setExtraction({ kind: "running", pagesDone: 0, pagesTotal: 0 });
 
-      const result = await extractPdfPages(selected, {
+      const result = await extractPdfPages(values.file, {
         signal: controller.signal,
         onProgress: (pagesDone, pagesTotal) =>
           setExtraction({ kind: "running", pagesDone, pagesTotal }),
       }).catch(() => null);
 
       if (controller.signal.aborted) return;
+      abortController.current = null;
 
       if (result === null || !result.ok) {
         reset();
@@ -135,19 +154,14 @@ export function EmbedForm({
         return;
       }
 
-      setExtraction({ kind: "done", pages: result.pages });
-    },
-    [reset, setError, setValue],
-  );
-
-  const onSubmit = handleSubmit(async (values) => {
-    setServerError(null);
-    if (extraction.kind !== "done" || !values.file) return;
+      pages = result.pages;
+      setExtraction({ kind: "done", pages });
+    }
 
     idempotencyKey.current ??= crypto.randomUUID();
 
     const exit = await ingestDocument({
-      payload: { fileName: values.file.name, pages: extraction.pages },
+      payload: { fileName: values.file.name, pages },
       headers: { "idempotency-key": idempotencyKey.current },
     });
 
@@ -176,12 +190,19 @@ export function EmbedForm({
 
   const job = docId === null ? null : jobViewFor(statusResult);
   const jobFailure = job?.kind === "over" ? job.message : null;
+  const readyToChat = job?.kind === "live" && job.status === "ready";
 
   useLayoutEffect(() => {
     if (jobFailure === null) return;
     reset();
     setFailureMessage(jobFailure);
   }, [jobFailure, reset]);
+
+  useEffect(() => {
+    if (docId === null || !readyToChat) return;
+
+    void navigate({ to: "/chat/$docId", params: { docId } });
+  }, [docId, navigate, readyToChat]);
 
   const state = cardStateFor({
     message: errors.file?.message ?? jobFailure ?? failureMessage,
@@ -323,7 +344,7 @@ function cardStateFor({
     return { kind: "parsed", file, pageCount: extraction.pages.length };
   }
 
-  return { kind: "idle" };
+  return { kind: "selected", file };
 }
 
 function formatBytes(bytes: number) {

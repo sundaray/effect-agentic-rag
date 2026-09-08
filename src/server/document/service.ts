@@ -1,4 +1,4 @@
-import { Context, Data, Effect, Layer } from "effect";
+import { Clock, Context, Crypto, Data, Effect, Encoding, Layer } from "effect";
 
 import { QueueService } from "../adapters/queue-service";
 import { StorageService } from "../adapters/storage-service";
@@ -24,38 +24,32 @@ class RequestHashError extends Data.TaggedError("RequestHashError")<{
   readonly cause: string;
 }> {}
 
-function requestHashFor(payload: IngestPayload) {
-  return Effect.tryPromise({
-    try: async () => {
-      const normalizedRequest = JSON.stringify({
-        fileName: payload.fileName,
-        pages: payload.pages.map((page) => ({
-          page: page.page,
-          text: page.text,
-        })),
-      });
-      const digest = await crypto.subtle.digest(
-        "SHA-256",
-        new TextEncoder().encode(normalizedRequest),
-      );
+function requestHashFor(
+  cryptoService: Crypto.Crypto,
+  payload: IngestPayload,
+) {
+  const normalizedRequest = JSON.stringify({
+    fileName: payload.fileName,
+    pages: payload.pages.map((page) => ({
+      page: page.page,
+      text: page.text,
+    })),
+  });
 
-      return Array.from(new Uint8Array(digest), (byte) =>
-        byte.toString(16).padStart(2, "0"),
-      ).join("");
-    },
-    catch: (error) => new RequestHashError({ cause: String(error) }),
-  }).pipe(
-    Effect.tapError((error) =>
-      Effect.logError("Upload request hashing failed", error).pipe(
-        Effect.annotateLogs({ method: "DocumentService.ingestDocument" }),
+  return cryptoService
+    .digest("SHA-256", new TextEncoder().encode(normalizedRequest))
+    .pipe(
+      Effect.map(Encoding.encodeHex),
+      Effect.mapError(
+        (error) => new RequestHashError({ cause: String(error) }),
       ),
-    ),
-  );
+      Effect.tapError((error) =>
+        Effect.logError("Upload request hashing failed", error).pipe(
+          Effect.annotateLogs({ method: "DocumentService.ingestDocument" }),
+        ),
+      ),
+    );
 }
-
-/* ============================================================
- * 1. DEFINITION
- * ============================================================ */
 
 export class DocumentService extends Context.Service<
   DocumentService,
@@ -74,25 +68,25 @@ export class DocumentService extends Context.Service<
   }
 >()("rag/DocumentService") {}
 
-/* ============================================================
- * 2. IMPLEMENTATION
- * ============================================================ */
-
 export const documentServiceLive = Layer.effect(
   DocumentService,
   Effect.gen(function* () {
     const documents = yield* DocumentRepo;
     const storage = yield* StorageService;
     const queue = yield* QueueService;
+    const cryptoService = yield* Crypto.Crypto;
 
-    // Reserve in D1 first. A retry with the same key resumes any missing step.
     function ingestDocument(
       idempotencyKey: IdempotencyKey,
       payload: IngestPayload,
     ) {
       return Effect.gen(function* () {
-        const requestHash = yield* requestHashFor(payload);
-        const candidateDocId = crypto.randomUUID();
+        const requestHash = yield* requestHashFor(cryptoService, payload);
+        const candidateDocId = yield* cryptoService.randomUUIDv4.pipe(
+          Effect.mapError(
+            (error) => new RequestHashError({ cause: String(error) }),
+          ),
+        );
         const reservation = yield* documents.reservePendingUpload({
           candidateDocId,
           idempotencyKey,
@@ -106,11 +100,12 @@ export const documentServiceLive = Layer.effect(
           return yield* Effect.fail(new IdempotencyConflictError({}));
         }
 
+        const now = yield* Clock.currentTimeMillis;
         const needsDispatch =
           reservation.status === "pending" ||
           (reservation.status === "processing" &&
             (reservation.leaseExpiresAt === null ||
-              reservation.leaseExpiresAt <= Date.now()));
+              reservation.leaseExpiresAt <= now));
 
         if (!needsDispatch) {
           return { docId: reservation.docId };
@@ -139,7 +134,6 @@ export const documentServiceLive = Layer.effect(
       );
     }
 
-    // Read the state that the browser polls while the job runs.
     function getDocumentStatus(docId: string) {
       return documents.findStatus(docId).pipe(
         Effect.mapError(() => new DocumentDbError({})),

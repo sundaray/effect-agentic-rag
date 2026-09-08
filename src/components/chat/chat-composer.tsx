@@ -27,6 +27,7 @@ export const composerMessages = {
 
 export type ChatComposerState =
   | { readonly kind: "idle" }
+  | { readonly kind: "loading" }
   | { readonly kind: "typing"; readonly question: string }
   | { readonly kind: "sending"; readonly question: string }
   | { readonly kind: "streaming" }
@@ -57,7 +58,10 @@ export function ChatComposer({
   readonly placeholder?: string;
 }) {
   const status = statusFor(state);
-  const inFlight = state.kind === "sending" || state.kind === "streaming";
+  const inFlight =
+    state.kind === "loading" ||
+    state.kind === "sending" ||
+    state.kind === "streaming";
   const disabled = inFlight || state.kind === "unavailable";
 
   const question =
@@ -96,7 +100,11 @@ export function ChatComposer({
         <PromptInputFooter>
           <PromptInputTools />
           <PromptInputSubmit
-            disabled={state.kind === "sending" || state.kind === "unavailable"}
+            disabled={
+              state.kind === "loading" ||
+              state.kind === "sending" ||
+              state.kind === "unavailable"
+            }
             status={status}
           />
         </PromptInputFooter>
@@ -133,6 +141,7 @@ const statusFor: (state: ChatComposerState) => PromptInputStatus = Match.type<
 >().pipe(
   Match.discriminatorsExhaustive("kind")({
     idle: () => "ready" as const,
+    loading: () => "submitted" as const,
     typing: () => "ready" as const,
     sending: () => "submitted" as const,
     streaming: () => "streaming" as const,

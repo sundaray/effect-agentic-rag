@@ -1,4 +1,4 @@
-/// <reference types="vite/client" />
+
 
 import type { ReactNode } from 'react'
 import {
@@ -11,6 +11,7 @@ import appCss from '../styles/app.css?url'
 import { AgentationDev } from '@/components/dev/agentation-dev'
 import { NavigationProgress } from '@/components/navigation-progress'
 import { AtomRegistryProvider } from '@/providers/atom-registry-provider'
+import { TooltipProvider } from '@/components/ui/tooltip'
 
 export const Route = createRootRoute({
   head: () => ({
@@ -20,7 +21,7 @@ export const Route = createRootRoute({
         name: 'viewport',
         content: 'width=device-width, initial-scale=1',
       },
-      { title: 'TanStack Start Starter' },
+      { title: 'Chat with PDF' },
     ],
     links: [{ rel: 'stylesheet', href: appCss }],
   }),
@@ -31,7 +32,9 @@ function RootComponent() {
   return (
     <RootDocument>
       <AtomRegistryProvider>
-        <Outlet />
+        <TooltipProvider>
+          <Outlet />
+        </TooltipProvider>
       </AtomRegistryProvider>
     </RootDocument>
   )

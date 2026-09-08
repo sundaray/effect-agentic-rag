@@ -2,10 +2,14 @@ import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { Match } from "effect";
 import { Atom, AsyncResult } from "effect/unstable/reactivity";
-import { ArrowLeftIcon } from "lucide-react";
-import { useState } from "react";
+import { FileUpIcon, MenuIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
-import { answerAtom } from "@/atoms/chat";
+import {
+  answerAtom,
+  conversationHistoryAtom,
+  createConversationAtom,
+} from "@/atoms/chat";
 import { documentStatusAtom } from "@/atoms/document";
 import { answerState } from "@/components/chat/answer-state";
 import {
@@ -14,8 +18,19 @@ import {
   type ChatComposerState,
 } from "@/components/chat/chat-composer";
 import { ChatTurn, type AnswerState } from "@/components/chat/chat-turn";
+import { ChatSidebar } from "@/components/chat/chat-sidebar";
 import { buttonVariants } from "@/components/ui/button";
+import {
+  SidebarInset,
+  SidebarProvider,
+  SidebarTrigger,
+} from "@/components/ui/sidebar";
 import { cn } from "@/lib/utils";
+import {
+  readLastConversationId,
+  rememberConversation,
+} from "@/lib/conversation-storage";
+import type { ConversationHistoryMessage } from "@/server/chat/schemas";
 import type { DocumentStatus } from "@/server/document/schemas";
 import {
   MessageScroller,
@@ -27,7 +42,7 @@ import {
 } from "@/components/ui/message-scroller";
 
 export const Route = createFileRoute("/chat/$docId")({
-  component: ChatPage,
+  component: ChatEntryPage,
 });
 
 const MAX_QUESTION_LENGTH = 1000;
@@ -39,36 +54,109 @@ type Turn = {
   readonly question: string;
 };
 
-function ChatPage() {
-  const { docId } = Route.useParams();
-  const [conversationId] = useState(() => {
-    const key = `conversation:${docId}`;
+type SavedTurn = Turn & {
+  readonly answer: AnswerState;
+};
 
-    if (typeof window === "undefined") {
-      return crypto.randomUUID();
+type HistoryState =
+  | { readonly kind: "loading" }
+  | { readonly kind: "error" }
+  | { readonly kind: "ready"; readonly turns: ReadonlyArray<SavedTurn> };
+
+function ChatEntryPage() {
+  const { docId } = Route.useParams();
+  const navigate = Route.useNavigate();
+  const createConversation = useAtomSet(createConversationAtom, {
+    mode: "promiseExit",
+  });
+  const started = useRef(false);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+
+    const existing = readLastConversationId(docId);
+    if (existing !== null) {
+      void navigate({
+        to: "/chat/$docId/$conversationId",
+        params: { docId, conversationId: existing },
+        replace: true,
+      });
+      return;
     }
 
-    const existing = window.localStorage.getItem(key);
-    if (existing !== null) return existing;
+    void createConversation({
+      payload: { docId },
+      reactivityKeys: ["conversations"],
+    }).then((exit) => {
+      if (exit._tag === "Failure") {
+        setFailed(true);
+        return;
+      }
 
-    const created = crypto.randomUUID();
-    window.localStorage.setItem(key, created);
-    return created;
-  });
+      rememberConversation(docId, exit.value.id);
+      void navigate({
+        to: "/chat/$docId/$conversationId",
+        params: { docId, conversationId: exit.value.id },
+        replace: true,
+      });
+    });
+  }, [createConversation, docId, navigate]);
+
+  return (
+    <main className="grid min-h-svh place-items-center bg-background px-6 text-sm text-muted-foreground">
+      {failed ? (
+        <div className="flex flex-col items-center gap-3 text-center">
+          <p>A new chat could not be created for this document.</p>
+          <Link
+            to="/embed"
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+          >
+            Add a PDF
+          </Link>
+        </div>
+      ) : (
+        "Opening chat…"
+      )}
+    </main>
+  );
+}
+
+export function ChatPage({
+  docId,
+  conversationId,
+}: {
+  readonly docId: string;
+  readonly conversationId: string;
+}) {
+  useEffect(() => {
+    rememberConversation(docId, conversationId);
+  }, [conversationId, docId]);
+
   const statusResult = useAtomValue(documentStatusAtom(docId));
+  const historyResult = useAtomValue(
+    conversationHistoryAtom(conversationId, docId),
+  );
+
+  const historyState = AsyncResult.builder(historyResult)
+    .onInitial((): HistoryState => ({ kind: "loading" }))
+    .onFailure((): HistoryState => ({ kind: "error" }))
+    .onSuccess(
+      (messages): HistoryState => ({
+        kind: "ready",
+        turns: savedTurns(messages),
+      }),
+    )
+    .exhaustive();
 
   const [turns, setTurns] = useState<ReadonlyArray<Turn>>([]);
   const [question, setQuestion] = useState("");
   const [composerError, setComposerError] = useState<string>();
 
-  // The id the next question will use, generated before it is asked. That is
-  // what lets `useAtomSet` mount the atom now and write to it later: a turn is
-  // never started on an atom nothing is holding.
   const [nextTurnId, setNextTurnId] = useState(() => crypto.randomUUID());
   const startNextAnswer = useAtomSet(answerAtom(nextTurnId));
 
-  // The turn being answered is always the last one. The page watches it for
-  // the composer, while each turn on screen reads its own atom.
   const liveTurn = turns.at(-1);
   const liveAtom = answerAtom(liveTurn?.id ?? NO_TURN);
   const liveResult = useAtomValue(liveAtom);
@@ -78,16 +166,6 @@ function ChatPage() {
     liveTurn === undefined ? undefined : answerState(liveResult);
   const liveAnswerKind = liveAnswer?.kind;
 
-  /**
-   * A question that produced nothing: it failed before a single token arrived,
-   * so the reader learned nothing from it. A failure that arrived mid-answer
-   * has text, and that one belongs in the thread.
-   *
-   * The page shows this one in the box instead of in the thread, so retrying
-   * is one press. Nothing is deleted at this point: what the reader sees is
-   * worked out below, and the turn leaves `turns` for real when they do
-   * something about it.
-   */
   const unanswered =
     liveTurn !== undefined &&
     liveAnswer?.kind === "error" &&
@@ -101,28 +179,17 @@ function ChatPage() {
   const composerMessage =
     unanswered === undefined ? composerError : unanswered.message;
 
-  /**
-   * Drops the taken-back turn for real. Called from the two things the reader
-   * can do next, editing the question or sending one, because those are the
-   * moments the thread actually changes. Returns `current` untouched
-   * otherwise, so React skips the re-render on every keystroke.
-   */
   const withoutUnanswered = (current: ReadonlyArray<Turn>) =>
     unanswered === undefined
       ? current
       : current.filter((turn) => turn.id !== unanswered.turn.id);
 
-  // The file name is the only place the page names the document being
-  // queried, so it goes in the placeholder rather than a line of its own.
   const fileName = AsyncResult.builder(statusResult)
     .onSuccess((status) => status.fileName)
     .orElse(() => undefined);
 
-  // Why the document cannot answer, or undefined when it can. Matched on the
-  // error tag rather than collapsed into "not ready", because the reader's
-  // next move is different in each case: start over, wait, or retry.
   const blocked = AsyncResult.builder(statusResult)
-    // Still checking. Let them type; the status usually lands first.
+
     .onInitial((): ChatComposerState | undefined => undefined)
     .onErrorTag("DocumentNotFoundError", () => ({
       kind: "unavailable" as const,
@@ -133,7 +200,7 @@ function ChatPage() {
       kind: "unavailable" as const,
       message: composerMessages.failed,
     }))
-    // No decoded wire error means nothing answered at all.
+
     .onFailure(() => ({
       kind: "unavailable" as const,
       message: composerMessages.network,
@@ -159,9 +226,6 @@ function ChatPage() {
     setComposerError(undefined);
     setQuestion("");
 
-    // Start the answer, put the question on screen, then move the spare id on
-    // for the question after this one. Writing first is what makes the turn
-    // arrive already running rather than blank.
     startNextAnswer({ conversationId, docId, question: trimmed });
     setTurns((current) => [
       ...withoutUnanswered(current),
@@ -170,10 +234,6 @@ function ChatPage() {
     setNextTurnId(crypto.randomUUID());
   };
 
-  // A real cancel, not a relabelled one. Writing `Interrupt` kills the fiber
-  // reading the stream, which drops the connection, which ends the work the
-  // Worker was doing for it. The text that already arrived stays: the atom
-  // carries the last value through to the failure.
   const stopAnswering = () => {
     if (liveTurn === undefined) {
       return;
@@ -182,35 +242,70 @@ function ChatPage() {
   };
 
   return (
-    <main className="flex h-screen flex-col bg-background text-foreground">
-      <header className="shrink-0 px-6 py-4">
-        <Link
-          to="/"
-          // The link variant, minus two of its defaults: the primary colour,
-          // which is the app's accent and too light to read as body text, and
-          // the underline. The only thing that moves on hover is the arrow.
-          className={cn(
-            buttonVariants({ variant: "link", size: "sm" }),
-            "group gap-1.5 px-0 text-muted-foreground transition-colors hover:text-foreground hover:no-underline",
-          )}
-        >
-          <ArrowLeftIcon className="transition-transform group-hover:-translate-x-0.5" />
-          Home
-        </Link>
-      </header>
+    <SidebarProvider>
+      <ChatSidebar
+        docId={docId}
+        activeConversationId={conversationId}
+      />
+      <SidebarInset className="h-svh overflow-hidden text-foreground">
+        <header className="flex shrink-0 items-center gap-2 px-4 py-4 sm:px-6">
+          <SidebarTrigger className="md:hidden" label="Open menu">
+            <MenuIcon />
+          </SidebarTrigger>
+          <Link
+            to="/embed"
+            className={cn(
+              buttonVariants({ variant: "link", size: "sm" }),
+              "gap-1.5 px-0 text-muted-foreground transition-colors hover:text-foreground hover:no-underline",
+            )}
+          >
+            <FileUpIcon />
+            Add PDF
+          </Link>
+        </header>
 
-      {/*
-        No horizontal padding here. The scroller inside is the element that
-        scrolls, so the scrollbar is drawn at its right edge: pad this and the
-        bar lands flush against the right-aligned question bubbles. The padding
-        goes on the scroller's content and on the composer instead, which puts
-        that gap between the bubbles and the bar.
-      */}
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col overflow-hidden">
+        <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col overflow-hidden">
         <MessageScrollerProvider autoScroll scrollPreviousItemPeek={64}>
           <MessageScroller className="flex-1">
             <MessageScrollerViewport>
-              <MessageScrollerContent aria-busy={inFlight} className="px-6 py-6">
+              <MessageScrollerContent
+                aria-busy={inFlight || historyState.kind === "loading"}
+                className="px-6 py-6"
+              >
+                {historyState.kind === "loading" ? (
+                  <MessageScrollerItem messageId="conversation-history-loading">
+                    <p
+                      className="text-sm text-muted-foreground"
+                      role="status"
+                    >
+                      Loading conversation…
+                    </p>
+                  </MessageScrollerItem>
+                ) : null}
+
+                {historyState.kind === "error" ? (
+                  <MessageScrollerItem messageId="conversation-history-error">
+                    <p className="text-sm text-destructive" role="alert">
+                      The previous conversation could not be loaded.
+                    </p>
+                  </MessageScrollerItem>
+                ) : null}
+
+                {historyState.kind === "ready"
+                  ? historyState.turns.map((turn) => (
+                      <MessageScrollerItem
+                        key={turn.id}
+                        messageId={turn.id}
+                        scrollAnchor
+                      >
+                        <ChatTurn
+                          question={turn.question}
+                          answer={turn.answer}
+                        />
+                      </MessageScrollerItem>
+                    ))
+                  : null}
+
                 {visibleTurns.map((turn) => (
                   <MessageScrollerItem
                     key={turn.id}
@@ -233,6 +328,7 @@ function ChatPage() {
             }
             state={composerState({
               blocked,
+              historyLoading: historyState.kind === "loading",
               lastAnswerKind: liveAnswerKind,
               question: composerQuestion,
               composerError: composerMessage,
@@ -241,8 +337,6 @@ function ChatPage() {
               onSubmit: (message) => askQuestion(message.text),
               onStop: stopAnswering,
               onChange: (next) => {
-                // Editing is what turns the taken-back question into an
-                // ordinary draft: the failed turn leaves the thread here.
                 setTurns(withoutUnanswered);
                 setQuestion(next);
                 if (composerError !== undefined) {
@@ -252,29 +346,59 @@ function ChatPage() {
             }}
           />
         </div>
-      </div>
-    </main>
+        </div>
+      </SidebarInset>
+    </SidebarProvider>
   );
 }
 
-/**
- * One turn, reading its own answer.
- *
- * The subscription lives here rather than in the page so that a token arriving
- * for the turn being answered re-renders that turn alone, instead of the whole
- * thread on every token.
- */
 function LiveChatTurn({ turn }: { readonly turn: Turn }) {
   const result = useAtomValue(answerAtom(turn.id));
 
   return <ChatTurn question={turn.question} answer={answerState(result)} />;
 }
 
-/**
- * A document that exists but is not ready. Waiting is the action while it is
- * indexing, so that case gets no link away; a failed one cannot recover, so it
- * does.
- */
+function savedTurns(
+  messages: ReadonlyArray<ConversationHistoryMessage>,
+): ReadonlyArray<SavedTurn> {
+  const turns: Array<SavedTurn> = [];
+
+  for (let index = 0; index < messages.length; index += 1) {
+    const question = messages[index];
+
+    if (question === undefined || question.role !== "user") {
+      continue;
+    }
+
+    const possibleAnswer = messages[index + 1];
+
+    if (possibleAnswer?.role === "assistant") {
+      turns.push({
+        id: question.id,
+        question: question.content,
+        answer: {
+          kind: "complete",
+          text: possibleAnswer.content,
+          pages: possibleAnswer.sourcePages,
+        },
+      });
+      index += 1;
+      continue;
+    }
+
+    turns.push({
+      id: question.id,
+      question: question.content,
+      answer: {
+        kind: "error",
+        message: "This answer was not completed.",
+      },
+    });
+  }
+
+  return turns;
+}
+
 const blockedByStatus = Match.type<DocumentStatus["status"]>().pipe(
   Match.when("ready", () => undefined),
   Match.when("failed", () => ({
@@ -289,23 +413,24 @@ const blockedByStatus = Match.type<DocumentStatus["status"]>().pipe(
   Match.exhaustive,
 );
 
-/**
- * One place that decides which state the composer is in, instead of the same
- * conditionals spread through the page.
- */
 function composerState({
   blocked,
+  historyLoading,
   lastAnswerKind,
   question,
   composerError,
 }: {
   readonly blocked: ChatComposerState | undefined;
+  readonly historyLoading: boolean;
   readonly lastAnswerKind: AnswerState["kind"] | undefined;
   readonly question: string;
   readonly composerError: string | undefined;
 }): ChatComposerState {
   if (blocked !== undefined) {
     return blocked;
+  }
+  if (historyLoading) {
+    return { kind: "loading" };
   }
   if (lastAnswerKind === "thinking") {
     return { kind: "sending", question };

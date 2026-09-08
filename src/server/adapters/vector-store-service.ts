@@ -60,9 +60,6 @@ function timeoutFailure(operation: string) {
 }
 
 export function vectorStoreServiceLive(index: Vectorize) {
-  // ============================================
-  // Upsert chunk vectors; returns the async mutation id
-  // ============================================
   function indexChunks(chunks: ReadonlyArray<IndexedChunk>) {
     return Effect.tryPromise({
       try: () =>
@@ -101,9 +98,6 @@ export function vectorStoreServiceLive(index: Vectorize) {
     );
   }
 
-  // ============================================
-  // Similarity search, namespaced by docId metadata
-  // ============================================
   function retrieveChunks(
     docId: string,
     queryVector: ReadonlyArray<number>,

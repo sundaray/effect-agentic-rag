@@ -1,4 +1,5 @@
 import type { FormEventHandler } from "react";
+import { Match } from "effect";
 import {
   Button as AriaButton,
   DropZone as AriaDropZone,
@@ -34,6 +35,7 @@ export type EmbedCardState =
   | { readonly kind: "idle" }
   | { readonly kind: "dragOver" }
   | { readonly kind: "error"; readonly message: string }
+  | { readonly kind: "selected"; readonly file: FileSummary }
   | {
       readonly kind: "parsing";
       readonly file: FileSummary;
@@ -233,50 +235,60 @@ function FileRow({
   );
 }
 
-/**
- * Maps a card state onto the Attachment component's own state prop.
- *
- * A server error is deliberately not `error` here. Nothing is wrong with the
- * file, only with the attempt to send it, and a red card would say the opposite.
- * The banner above carries that message on its own.
- */
-function attachmentStateFor(
+type AttachmentState =
+  | "idle"
+  | "uploading"
+  | "processing"
+  | "error"
+  | "done";
+
+const attachmentStateFor: (
   state: EmbedCardState,
-): "idle" | "uploading" | "processing" | "error" | "done" {
-  switch (state.kind) {
-    case "parsing":
-      return "processing";
-    case "uploading":
-      return "uploading";
-    case "job":
-      return state.status === "ready" ? "done" : "processing";
-    default:
-      return "done";
-  }
-}
+) => AttachmentState = Match.type<EmbedCardState>().pipe(
+  Match.discriminatorsExhaustive("kind")({
+    idle: () => "done" as const,
+    dragOver: () => "done" as const,
+    error: () => "done" as const,
+    selected: () => "idle" as const,
+    parsing: () => "processing" as const,
+    parsed: () => "done" as const,
+    uploading: () => "uploading" as const,
+    serverError: () => "done" as const,
+    job: (state) =>
+      state.status === "ready"
+        ? ("done" as const)
+        : ("processing" as const),
+  }),
+);
+
+const fileMetaFor = Match.type<EmbedCardState>().pipe(
+  Match.discriminatorsExhaustive("kind")({
+    idle: () => null,
+    dragOver: () => null,
+    error: () => null,
+    selected: (state) => <>{state.file.sizeLabel}</>,
+    parsing: (state) => (
+      <>
+        Extracting text from page {state.pagesDone} of {state.pagesTotal}
+      </>
+    ),
+    parsed: (state) => (
+      <>
+        {state.pageCount} pages &middot; {state.file.sizeLabel}
+      </>
+    ),
+    uploading: () => <>Uploading text</>,
+    serverError: (state) => (
+      <>
+        {state.pageCount} pages &middot; {state.file.sizeLabel}
+      </>
+    ),
+    job: (state) => <>{state.detail}</>,
+  }),
+);
 
 function FileMeta({ state }: { state: EmbedCardState }) {
-  switch (state.kind) {
-    case "parsing":
-      return (
-        <>
-          Extracting text from page {state.pagesDone} of {state.pagesTotal}
-        </>
-      );
-    case "parsed":
-    case "serverError":
-      return (
-        <>
-          {state.pageCount} pages &middot; {state.file.sizeLabel}
-        </>
-      );
-    case "uploading":
-      return <>Uploading text</>;
-    case "job":
-      return <>{state.detail}</>;
-    default:
-      return null;
-  }
+  return fileMetaFor(state);
 }
 
 function FileAction({
@@ -286,38 +298,43 @@ function FileAction({
   state: EmbedCardState;
   handlers: EmbedCardHandlers;
 }) {
-  switch (state.kind) {
-    case "parsing":
-      return (
+  return Match.value(state).pipe(
+    Match.discriminatorsExhaustive("kind")({
+      idle: () => null,
+      dragOver: () => null,
+      error: () => null,
+      selected: () => <RemoveFileButton onRemove={handlers.onRemove} />,
+      parsing: () => (
         <Button variant="ghost" size="sm" onClick={handlers.onCancel}>
           Cancel
         </Button>
-      );
-    case "parsed":
-    case "serverError":
-      return (
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Remove file"
-          onClick={handlers.onRemove}
-        >
-          <X />
-        </Button>
-      );
-    // No spinner while uploading. The Embed button already carries one.
-    case "uploading":
-      return null;
-    // Same for a job still running: the button spins and the file name
-    // shimmers, so a third moving thing would only repeat them.
-    case "job":
-      return state.status === "ready" ? <ReadyPill /> : null;
-    default:
-      return null;
-  }
+      ),
+      parsed: () => <RemoveFileButton onRemove={handlers.onRemove} />,
+      uploading: () => null,
+      serverError: () => <RemoveFileButton onRemove={handlers.onRemove} />,
+      job: (state) =>
+        state.status === "ready" ? <ReadyPill /> : null,
+    }),
+  );
 }
 
-/** The one state the run rests at, and it does not move. */
+function RemoveFileButton({
+  onRemove,
+}: {
+  readonly onRemove?: () => void;
+}) {
+  return (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      aria-label="Remove file"
+      onClick={onRemove}
+    >
+      <X />
+    </Button>
+  );
+}
+
 function ReadyPill() {
   return (
     <span className="inline-flex items-center gap-1.5 rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground">
@@ -327,14 +344,6 @@ function ReadyPill() {
   );
 }
 
-/* ---------------------------------------------------------- footer actions */
-
-/**
- * Embed is never disabled as a validation gate. Pressing it with no file
- * produces a message under the zone instead, which is something the reader can
- * act on rather than a dead control with no explanation. It is only disabled
- * while work is genuinely in flight.
- */
 function FooterActions({
   state,
   handlers,
@@ -352,10 +361,6 @@ function FooterActions({
     );
   }
 
-  // Reading the pages, sending them, and indexing them are one wait to the
-  // person watching, so one spinner covers all three and the label never
-  // changes. Swapping either partway would read as the work starting over at
-  // the moment it is furthest along.
   if (
     state.kind === "parsing" ||
     state.kind === "uploading" ||

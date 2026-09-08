@@ -1,11 +1,21 @@
-import { Data, Effect, Schema } from "effect";
+import { Clock, Crypto, Data, Effect, Match, Schema } from "effect";
 
-import { EmbeddingService } from "../adapters/embedding-service";
-import { ChunkingService } from "../adapters/chunking-service";
+import {
+  EmbeddingError,
+  EmbeddingService,
+} from "../adapters/embedding-service";
+import { ChunkingError, ChunkingService } from "../adapters/chunking-service";
 import { ingestJobSchema } from "../adapters/queue-service";
-import { StorageService } from "../adapters/storage-service";
-import { VectorStoreService } from "../adapters/vector-store-service";
-import { DocumentRepo } from "../document/repo";
+import {
+  StorageGetError,
+  StorageObjectNotFoundError,
+  StorageService,
+} from "../adapters/storage-service";
+import {
+  VectorStoreError,
+  VectorStoreService,
+} from "../adapters/vector-store-service";
+import { DocumentRepo, type ProcessingClaim } from "../document/repo";
 import { pdfPageSchema } from "../document/schemas";
 import {
   INGEST_MAX_PROCESSING_ATTEMPTS,
@@ -30,24 +40,35 @@ class ProcessingAttemptTimeoutError extends Data.TaggedError(
   readonly retryable: true;
 }> {}
 
+type PipelineError =
+  | StorageGetError
+  | StorageObjectNotFoundError
+  | Schema.SchemaError
+  | ChunkingError
+  | EmbeddingError
+  | VectorStoreError
+  | ProcessingAttemptTimeoutError;
+
+type ClaimDecision =
+  | IngestJobOutcome
+  | {
+      readonly _tag: "Continue";
+      readonly claim: Extract<ProcessingClaim, { readonly _tag: "Claimed" }>;
+    };
+
 function retryDelayForAttempt(attemptCount: number) {
   return Math.min(5 * 2 ** Math.max(attemptCount - 1, 0), 300);
 }
 
-function isRetryablePipelineError(error: unknown) {
-  if (typeof error !== "object" || error === null) {
-    return false;
-  }
-
-  if (
-    "retryable" in error &&
-    typeof error.retryable === "boolean"
-  ) {
-    return error.retryable;
-  }
-
-  return "_tag" in error && error._tag === "StorageGetError";
-}
+const isRetryablePipelineError = Match.typeTags<PipelineError, boolean>()({
+  StorageGetError: () => true,
+  StorageObjectNotFoundError: () => false,
+  SchemaError: () => false,
+  ChunkingError: () => false,
+  EmbeddingError: (error) => error.retryable,
+  VectorStoreError: (error) => error.retryable,
+  ProcessingAttemptTimeoutError: (error) => error.retryable,
+});
 
 export function runIngestJob(rawMessage: unknown, deliveryAttempt: number) {
   return Effect.gen(function* () {
@@ -56,10 +77,11 @@ export function runIngestJob(rawMessage: unknown, deliveryAttempt: number) {
     const chunking = yield* ChunkingService;
     const embeddings = yield* EmbeddingService;
     const vectors = yield* VectorStoreService;
+    const cryptoService = yield* Crypto.Crypto;
 
     const job = yield* Schema.decodeUnknownEffect(ingestJobSchema)(rawMessage);
-    const processingToken = crypto.randomUUID();
-    const now = Date.now();
+    const processingToken = yield* cryptoService.randomUUIDv4;
+    const now = yield* Clock.currentTimeMillis;
     const claim = yield* documents.claimForProcessing({
       docId: job.docId,
       processingToken,
@@ -67,31 +89,38 @@ export function runIngestJob(rawMessage: unknown, deliveryAttempt: number) {
       leaseExpiresAt: now + PROCESSING_LEASE_DURATION_MS,
     });
 
-    switch (claim._tag) {
-      case "Terminal":
-        return COMPLETE_OUTCOME;
-      case "Missing":
-        yield* Effect.logError("Queue job refers to a missing document").pipe(
-          Effect.annotateLogs({
-            method: "runIngestJob",
-            docId: job.docId,
-          }),
-        );
-        return COMPLETE_OUTCOME;
-      case "Busy":
-        return {
-          _tag: "Retry",
-          delaySeconds: claim.retryAfterSeconds,
-        } as const;
-      case "RetrySoon":
-        return { _tag: "Retry", delaySeconds: 1 } as const;
-      case "Claimed":
-        break;
+    const decision: ClaimDecision = yield* Match.value(claim).pipe(
+      Match.discriminatorsExhaustive("_tag")({
+        Terminal: () => Effect.succeed(COMPLETE_OUTCOME),
+        Missing: () =>
+          Effect.logError("Queue job refers to a missing document").pipe(
+            Effect.annotateLogs({
+              method: "runIngestJob",
+              docId: job.docId,
+            }),
+            Effect.as(COMPLETE_OUTCOME),
+          ),
+        Busy: (busyClaim) =>
+          Effect.succeed({
+            _tag: "Retry",
+            delaySeconds: busyClaim.retryAfterSeconds,
+          } as const),
+        RetrySoon: () =>
+          Effect.succeed({ _tag: "Retry", delaySeconds: 1 } as const),
+        Claimed: (claimed) =>
+          Effect.succeed({ _tag: "Continue", claim: claimed } as const),
+      }),
+    );
+
+    if (decision._tag !== "Continue") {
+      return decision;
     }
 
+    const claimed = decision.claim;
+
     if (
-      claim.pipelineVersion !== INGEST_PIPELINE_VERSION ||
-      claim.attemptCount > INGEST_MAX_PROCESSING_ATTEMPTS
+      claimed.pipelineVersion !== INGEST_PIPELINE_VERSION ||
+      claimed.attemptCount > INGEST_MAX_PROCESSING_ATTEMPTS
     ) {
       yield* documents.markFailed(
         job.docId,
@@ -102,7 +131,7 @@ export function runIngestJob(rawMessage: unknown, deliveryAttempt: number) {
     }
 
     const processDocument = Effect.gen(function* () {
-      const storedPages = yield* storage.getJson(claim.r2Key);
+      const storedPages = yield* storage.getJson(claimed.r2Key);
       const pages =
         yield* Schema.decodeUnknownEffect(storedPagesSchema)(storedPages);
       const chunks = yield* chunking.chunkPages(pages);
@@ -130,7 +159,7 @@ export function runIngestJob(rawMessage: unknown, deliveryAttempt: number) {
         onFailure: (error) => {
           const canRetry =
             isRetryablePipelineError(error) &&
-            claim.attemptCount < INGEST_MAX_PROCESSING_ATTEMPTS &&
+            claimed.attemptCount < INGEST_MAX_PROCESSING_ATTEMPTS &&
             deliveryAttempt < INGEST_QUEUE_MAX_DELIVERIES;
 
           if (canRetry) {
@@ -141,7 +170,9 @@ export function runIngestJob(rawMessage: unknown, deliveryAttempt: number) {
                   released
                     ? ({
                         _tag: "Retry",
-                        delaySeconds: retryDelayForAttempt(claim.attemptCount),
+                        delaySeconds: retryDelayForAttempt(
+                          claimed.attemptCount,
+                        ),
                       } as const)
                     : COMPLETE_OUTCOME,
                 ),

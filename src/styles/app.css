@@ -128,3 +128,26 @@
     @apply font-sans;
     }
 }
+
+.conversation-title-track {
+  transform: translateX(0);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  [data-conversation-row]
+    [data-slot="sidebar-menu-button"]:hover
+    .conversation-title-track[data-overflow="true"] {
+    transform: translateX(var(--conversation-title-shift));
+    transition-property: transform;
+    transition-duration: var(--conversation-title-duration);
+    transition-delay: 400ms;
+    transition-timing-function: linear;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conversation-title-track {
+    transform: none !important;
+    transition: none !important;
+  }
+}

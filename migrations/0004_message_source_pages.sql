@@ -1,0 +1,2 @@
+ALTER TABLE messages
+ADD COLUMN source_pages TEXT NOT NULL DEFAULT '[]';

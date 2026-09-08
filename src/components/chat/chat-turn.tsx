@@ -35,7 +35,7 @@ export function ChatTurn({
       <Message align="end">
         <MessageContent>
           <Bubble align="end">
-            <BubbleContent>{question}</BubbleContent>
+            <BubbleContent className="text-base">{question}</BubbleContent>
           </Bubble>
         </MessageContent>
       </Message>
@@ -51,8 +51,8 @@ const renderAnswer = Match.type<AnswerState>().pipe(
   Match.discriminatorsExhaustive("kind")({
     thinking: () => (
       <Marker role="status">
-        <MarkerContent className="shimmer shimmer-color-foreground">
-          Searching
+        <MarkerContent className="text-base shimmer shimmer-color-foreground">
+          Searching…
         </MarkerContent>
       </Marker>
     ),
@@ -84,7 +84,7 @@ function AnswerText({
 }) {
   return (
     <Bubble variant="ghost">
-      <BubbleContent className="whitespace-pre-wrap">
+      <BubbleContent className="text-base whitespace-pre-wrap">
         {text}
         {streaming ? <Caret /> : null}
       </BubbleContent>
@@ -98,7 +98,7 @@ function AnswerPages({ pages }: { readonly pages: ReadonlyArray<number> }) {
   }
 
   return (
-    <MessageFooter>
+    <MessageFooter className="text-sm">
       Based on {pages.length === 1 ? "page" : "pages"} {pages.join(", ")}
     </MessageFooter>
   );
@@ -108,7 +108,7 @@ function Caret() {
   return (
     <span
       aria-hidden
-      className="ml-0.5 inline-block h-4 w-[2px] translate-y-0.5 animate-pulse bg-foreground"
+      className="ml-0.5 inline-block h-4.5 w-[2px] translate-y-0.5 animate-pulse bg-foreground"
     />
   );
 }
