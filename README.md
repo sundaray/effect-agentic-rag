@@ -6,6 +6,26 @@ This is a demo showing how to build an agentic RAG app for chatting with PDFs.
 
 Upload a PDF, ask questions about it, and get answers grounded in the document along with the page numbers the answers came from.
 
+## How this app works
+
+This is how the agentic RAG pipeline works in this app:
+
+- The app extracts text from the document.
+- It breaks the text into smaller chunks.
+- It converts each chunk into a vector and stores the vectors in a vector database.
+- When a user asks a question, the app sends the question and recent conversation history to the language model. It also gives the model access to a tool for searching the document.
+- The language model decides what information it needs and requests a document search using a focused query.
+- The app converts the search query into a vector.
+- It searches the vector database for the chunks closest in meaning to the query.
+- The retrieved chunks are returned to the language model as the search result.
+- The language model reads the results and decides whether it has enough information to answer.
+- If it needs more information, it can request another search using a different query.
+- Each search request and its result become part of the context for the next model turn.
+- The process stops when the language model generates an answer or reaches the app's model-turn limit.
+- The final answer is returned to the user, along with the pages from which supporting information was retrieved.
+
+![The agentic RAG workflow between the application and the language model](docs/agentic-rag-pipeline.png)
+
 ## Tech stack
 
 This is a TanStack Start app deployed as a Cloudflare Worker using Alchemy. The app uses the following technologies:
